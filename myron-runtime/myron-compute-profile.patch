@@ -467,6 +467,54 @@ index 360f476..5e7e12c 100644
 +#define MYRON_MEMORY_WINDOW_SIZE (MYRON_OWNED_MEMORY_SIZE + 0x02000000ULL)
  #define MYRON_MEMORY_WINDOW_END (MYRON_MEMORY_WINDOW_BASE + MYRON_MEMORY_WINDOW_SIZE)
  #endif
+diff --git a/device/myron27/loader/README.md b/device/myron27/loader/README.md
+index 8d3107f..77e8493 100644
+--- a/device/myron27/loader/README.md
++++ b/device/myron27/loader/README.md
+@@ -13,10 +13,11 @@ the entire component, replaces the full-image allocation in `Boot()` with
+ `OpenKernel()`/`StreamKernel()`, and closes the kernel before its volume on
+ failures. It does not modify the input checkout.
+ 
+-The staged loader reserves exactly 2 GiB inside myron's checked memory window,
++The staged loader reserves 4 GiB inside myron's firmware-validated 4128 MiB window,
+ checks the identity mapping page by page, copies an 8 KiB position-independent
+-handoff capsule into that allocation and synchronizes its caches. It requires
+-exactly one `cpus=1`, address and generic PAC, and 4 KiB translation support.
++handoff capsule into that allocation and synchronizes its caches. The production profile selects `cpus=2 sheng-smp=1 armcpu-self-ipi=1`
++for CPU0 and CPU1. The loader also accepts an explicit `cpus=1` profile.
++The boot CPU must provide address and generic PAC and 4 KiB translation support.
+ After the first ExitBootServices attempt it never allocates, frees or returns
+ to the menu. Failed retries park with an orange framebuffer band.
+ 
+@@ -63,8 +64,8 @@ python3 "$device/tests/test_handoff_qemu.py" --clang /path/to/clang \
+ 
+ The QEMU test uses actual emulated PAC instructions without instruction hooks.
+ It reaches a synthetic entry on success and checks missing PAC, broken EL1
+-signing, EL0 failure and unexpected SVC paths. It uses a 2 MiB test allocation,
+-not the phone's 2 GiB allocation; it does not execute XNU.
++signing, EL0 failure and unexpected SVC paths. The synthetic entry uses a 2 MiB test allocation. The host loader regression
++separately exercises the 4 GiB handoff and checks both XNU memory-size fields.
+ 
+ `build_firmware.py` additionally builds the complete 3 MiB myron minimal Mu FD.
+ It requires the separately maintained, already prepared myron board checkout
+@@ -134,7 +135,7 @@ private, and keep `board.example = true` until real-device qualification.
+ 上述命令使用固定版本源码，将流式加载实际接入暂存组件的 `Boot()`；输入
+ 仓库保持不变。测试报告、内核、donor 和固件均须保存在公开仓库之外。
+ 完整启动函数测试使用主机模拟 UEFI，可输入本次生成的真实 ADT，并在交接点
+-核对字节。新增的交接代码在已分配的 2 GiB 内存中运行；退出固件后执行
++核对字节。新增的交接代码在已分配的 4 GiB 内存中运行；退出固件后执行
+ EL1/EL0 PAC 与 SVC 回程检查。青色第二条表示 PAC 通过、准备跳转，不能证明
+ XNU 已执行。QEMU 仅进入测试入口，不代表真机 PAC 环境已通过。
+ 
+@@ -212,7 +213,7 @@ The R54 archive lacks the later memory changes. `reviewed_sources()` now restore
+ only the three exact archived inputs, verifies every output against the previous
+ reviewed build's digests, then lets `build_firmware.py` write them into its output
+ copy. Unknown input bytes are rejected; the original Mu checkout is unchanged.
+-The recovered window is [0x8C0000000, 0x942000000), with a 2 GiB allocation probe.
++The historical R82 window was [0x8C0000000, 0x942000000), with a 2 GiB allocation probe.
+ All three outputs match the earlier reviewed sources byte for byte. This is a
+ source restoration, not a relaxation of the memory validation or a new hardware
+ qualification. The restored full firmware passed module, reset, capsule and
 diff --git a/device/myron27/payload_adt.py b/device/myron27/payload_adt.py
 index 651f1fa..f79a061 100644
 --- a/device/myron27/payload_adt.py

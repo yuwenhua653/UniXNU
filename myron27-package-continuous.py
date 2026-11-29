@@ -59,13 +59,22 @@ code=code.replace('Record the last B001-B017 / B0FF / 2700-2704 phase, text or c
                   'If the Apple logo persists, collect the existing recovery log before booting iOS again.')
 folder='continuous-boot-'+str(a.run)
 menu=(source/'UPDATE-BOOT.cmd').read_text().replace('boot-update-'+str(old.RUN),folder).replace(str(old.RUN),str(a.run)).replace('Linux/Clang 18 boot comparison','continuous XNU boot').replace('START-IOS27-LINUX-README-CN.txt','START-IOS27-CONTINUOUS-README-CN.txt')
-guide='''myron iOS27 连续启动版
-
-本版保留已有 Metal GPU、CPU 帧缓冲显示和 UFS 持久日志。
+handoff = r['root_handoff']
+if handoff.get('owned_memory_bytes') == 0x100000000:
+    assert handoff['memory']['window_bytes'] == 0x102000000
+    assert {'cpus=2', 'sheng-smp=1', 'armcpu-self-ipi=1'} <= set(handoff['kernel_args'].split())
+    notes = '''本包将 XNU 的运行内存从 2 GiB 提至 4 GiB，首轮启用 CPU0 和 CPU1。
+更新复用现有的 16 GiB Data 和已安装应用。
+进入桌面后打开设置和一个之前卡顿的应用，然后进入 recovery 运行 READ-IOS27-LOG.cmd。
+日志里的 [myron compute] 会记录内核识别的内存、CPU1 启动状态，以及两个核心各自的定时器和核间中断计数。
+'''
+else:
+    notes = '''本版保留已有 Metal GPU、CPU 帧缓冲显示和 UFS 持久日志。
 停用 46087333358 新增的系统服务缓存覆盖，恢复读取原封存系统缓存；开机恢复仍需真机验证。
 保留现有 Data 和 16 GiB 底层设备选择，不回退旧 Data；这不代表 APFS 已扩容。
 扩容任务尚未证实执行，应用、黑壁纸与卡顿仍待修复；不要把此包当作扩容完成版。
-复用已安装的 unixnu，只更新原备份对应槽位的 boot。
+'''
+guide='myron iOS27 连续启动版\n\n' + notes + '''复用已安装的 unixnu，只更新原备份对应槽位的 boot。
 
 将本包解压到原测试目录，START-IOS27-CONTINUOUS.cmd 与原 package、state 同层。
 保留原 Android boot 备份、deployment.json、root-install.json 和全部原状态。

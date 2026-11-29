@@ -131,7 +131,14 @@ from audit_amfi_stack import require_final as require_amfi_stack
 amfi_stack_binding=require_amfi_stack(kernel,definitions)
 need(b'MYRON iOS27 - CONTINUOUS XNU BOOT' in kernel,'Wrong final recorder implementation')
 menu=tomllib.loads(read('unixnu.toml').decode());entries=[e for e in menu['entry'] if e['id']==menu['boot']['default']]
-need(len(entries)==1 and menu['boot']['timeout']==(0 if 'boot-progress=3' in entries[0]['args'].split() else -1) and menu['boot']['rotate']==0,'Menu timeout differs from the selected boot mode')
+need(len(entries)==1, 'Menu has no unique default')
+args = entries[0]['args'].split()
+if 'myron-boot-trace=1' in args:
+    from myron_cpu_menu import verify_cpu_menu
+    verify_cpu_menu(menu)
+else:
+    need(a.source_repo or 'boot-progress=3' not in args, 'CPU selection menu is missing')
+    need(menu['boot']['timeout']==(0 if 'boot-progress=3' in args else -1) and menu['boot']['rotate']==0,'Menu timeout differs from the selected boot mode')
 e=entries[0]
 need(e['type']=='xnu' and e['path']=='Payloads/kernel.macho' and e['initrd']=='Payloads/scratch-data.img','Unexpected boot entry')
 args=e['args'].split()

@@ -34,24 +34,28 @@
  }
 --- a/Library/MyronBootManagerLib/MyronBootManagerLib.c
 +++ b/Library/MyronBootManagerLib/MyronBootManagerLib.c
-@@ -19,34 +19,8 @@
+@@ -16,6 +16,7 @@
+ #if MYRON_MINIMAL
+ // No ConOut, font protocol, allocation or device connection is required. The
+ // same GOP BLT path already draws the fourth (green) pre-console stripe.
 +#include "MyronFirmwareTouch.h"
  STATIC volatile UINT16 mBdsPhase;
  STATIC VOID MyronBdsPhase (UINT16 Code)
  {
--  STATIC CONST UINT8 Font[16][5] = {
--    {7,5,5,5,7}, {2,6,2,2,7}, {7,1,7,4,7}, {7,1,7,1,7},
--    {5,5,7,1,1}, {7,4,7,1,7}, {7,4,7,5,7}, {7,1,1,1,1},
--    {7,5,7,5,7}, {7,5,7,1,7}, {2,5,7,5,5}, {6,5,6,5,6},
--    {7,4,4,4,7}, {6,5,5,5,6}, {7,4,6,4,7}, {7,4,6,4,4}
--  };
--  EFI_GRAPHICS_OUTPUT_PROTOCOL *Gop = NULL;
+@@ -26,27 +27,25 @@
+     {7,4,4,4,7}, {6,5,5,5,6}, {7,4,6,4,7}, {7,4,6,4,4}
+   };
+   EFI_GRAPHICS_OUTPUT_PROTOCOL *Gop = NULL;
 -  EFI_GRAPHICS_OUTPUT_BLT_PIXEL Black = {0,0,0,0};
 -  EFI_GRAPHICS_OUTPUT_BLT_PIXEL White = {255,255,255,0};
 -  UINTN Digit, Row, Col;
++  STATIC EFI_GRAPHICS_OUTPUT_BLT_PIXEL Pixels[40][128];
++  UINTN Y, X;
    mBdsPhase = Code;
--  if (EFI_ERROR (gBS->LocateProtocol (&gEfiGraphicsOutputProtocolGuid, NULL, (VOID **)&Gop)) ||
--      Gop == NULL || Gop->Blt == NULL || Gop->Mode == NULL || Gop->Mode->Info == NULL ||
++  if (Code != 0xB012 && Code != 0xB013 && Code != 0xB016 &&
++      Code != 0xB0E2 && Code != 0xB0FF) return;
+   if (EFI_ERROR (gBS->LocateProtocol (&gEfiGraphicsOutputProtocolGuid, NULL, (VOID **)&Gop)) ||
+       Gop == NULL || Gop->Blt == NULL || Gop->Mode == NULL || Gop->Mode->Info == NULL ||
 -      Gop->Mode->Info->HorizontalResolution < 288 ||
 -      Gop->Mode->Info->VerticalResolution < 288) return;
 -  // Four 3x5 digits at 16x scale: 240 px wide, 80 px high, below old stripes.
@@ -65,12 +69,22 @@
 -                         32 + Digit * 64 + Col * 16, 208 + Row * 16, 16, 16, 0))) return;
 -        }
 -      }
--    }
--  }
++      Gop->Mode->Info->HorizontalResolution < 160 ||
++      Gop->Mode->Info->VerticalResolution < 248) return;
++  // On myron each GOP blit cleans the framebuffer. Submit the four digits together.
++  for (Y = 0; Y < 40; Y++) {
++    for (X = 0; X < 128; X++) {
++      UINTN Digit = X / 32, Col = (X % 32) / 8;
++      UINTN Value = (Code >> ((3 - Digit) * 4)) & 15;
++      UINT8 Level = (Col < 3 && (Font[Value][Y / 8] & (4U >> Col))) ? 255 : 0;
++      Pixels[Y][X].Red = Pixels[Y][X].Green = Pixels[Y][X].Blue = Level;
+     }
+   }
++  (VOID)Gop->Blt (Gop, &Pixels[0][0], EfiBltBufferToVideo, 0, 0, 32, 208, 128, 40, 0);
  }
  #else
  #define MyronBdsPhase(Code) ((VOID)0)
-@@ -63,13 +36,6 @@
+@@ -63,13 +62,6 @@
  VOID EFIAPI PlatformBootManagerBeforeConsole (VOID)
  {
  #if MYRON_MINIMAL
@@ -84,12 +98,20 @@
    DEBUG ((DEBUG_ERROR, "MYRON38: BDS before-console reached\n"));
  #endif
    MyronBdsPhase (0xB001); // About to signal EndOfDxe.
-@@ -115,7 +82,7 @@
+@@ -110,6 +102,7 @@
+ #if MYRON_MINIMAL
+   MyronBdsPhase (0xB012);
+   if (!MyronAddBootMemory ()) {
++    MyronBdsPhase (0xB0E2);
+     Print (L"MYRON: required XNU memory unavailable\r\n");
+     return;
+   }
+@@ -118,7 +111,7 @@
    MyronBdsPhase (0xB014);
    MyronPublishEmbeddedPayload ();
    MyronBdsPhase (0xB015);
-+  (VOID) MyronPrimeTouchPower ();
 -  Print (L"MYRON R64: XNU UFS read-only transport probe / Tools > Advanced Logger\r\n");
++  (VOID) MyronPrimeTouchPower ();
  #endif
  #if !MYRON_MINIMAL
    Status = gBS->CreateEventEx (EVT_NOTIFY_SIGNAL, TPL_CALLBACK, Notify,

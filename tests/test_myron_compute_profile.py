@@ -12,6 +12,32 @@ def function(source, signature):
     return source[start:end]
 
 
+def check_gic(cpu, work, cxx):
+    local = function(cpu, 'bool ArmCpu::wakeRedistributor (')
+    enable = function(cpu, 'void ArmCpu::enableGic (')
+    gpio_mask = next(line for line in cpu.splitlines() if line.startswith('static const uint32_t kSgiPpiEnable'))
+    # Hardware MMIO calls run verbatim. Only EL1 system-register instructions are replaced on the host.
+    import re
+    def system_register(match):
+        op, output = match.group(1), match.group(2)
+        if op.startswith('mrs'):
+            return f'{output} = ' + ('coreAffinity;' if 'mpidr_el1' in op else '1;')
+        if 'msr icc_igrpen1_el1' in op:
+            return 'assert(!posted); ++interfaces;'
+        return '(void)0;'
+    asm = r'__asm__ volatile \("([^"]+)"(?: : "=r" \((\w+)\))?[^;]*?\);'
+    body = re.sub(asm, system_register, local + '\n' + enable)
+    assert '__asm__' not in body
+    (work / 'gic.inc').write_text(gpio_mask + '\n' + body)
+    src = Path(__file__).with_name('myron_gic_host.cpp')
+    exe = work / 'gic-test'
+    subprocess.run([cxx, '-std=c++17', '-Wall', '-Wextra', '-Werror', '-I', str(work),
+                    str(src), '-o', str(exe)], check=True)
+    subprocess.run([str(exe)], check=True)
+    secondary = function(cpu, 'void ArmCpu::initCPU (').split('if (!boot) { panic ("ArmCpu: secondary/resume')[0]
+    assert secondary.index('ml_install_interrupt_handler (') < secondary.index('enableGic ()') < secondary.index('enableCPUTimeBase (true)')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--device', type=Path, required=True)
@@ -28,6 +54,7 @@ def main():
     cpu = (device / 'drivers/ArmCpu/ArmCpu.cpp').read_text()
     with tempfile.TemporaryDirectory() as work:
         work = Path(work)
+        check_gic(cpu, work, args.cxx)
         (work / 'memory.inc').write_text('\n'.join([
             files[board + 'MemoryWindow.h']['content'],
             function(memory, 'STATIC UINT64 WindowCells ('),

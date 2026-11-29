@@ -49,6 +49,8 @@ static void ml_cpu_init_completed() { ++completions; }
 static int current_thread() { return 1; }
 static void thread_terminate(int) { ++exits; }
 
+static void boot_progress_stage(const char *) {}
+
 #include "actual.inc"
 
 int main() {

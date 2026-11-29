@@ -37,4 +37,6 @@ def apply(root):
         raise ValueError('Myron 4 GiB firmware snapshot differs from reviewed sources')
     subprocess.run(['patch', '-s', '-F', '0', '-p1', '-i', str(HERE / 'myron-compute-profile.patch')],
                    cwd=root, check=True)
+    subprocess.run(['patch', '-s', '-F', '0', '-p1', '-i', str(HERE / 'myron-boot-stall.patch')],
+                   cwd=root, check=True)
     path.write_bytes(new_snapshot)

@@ -90,8 +90,11 @@ static void format_panic(const char *fmt,...) {
 }
 static int option=2,release_result,release_calls;
 int PE_parse_boot_argn(const char *key,void *out,int size) {
- assert(!strcmp(key,"boot-progress") && size==sizeof(unsigned));
- *(unsigned *)out=option;return 1;
+ assert(size==sizeof(unsigned));
+ if(!strcmp(key,"boot-progress")) { *(unsigned *)out=option;return 1; }
+ assert(!strcmp(key,"myron-boot-trace"));
+ if(!getenv("MYRON_TEST_TRACE"))return 0;
+ *(unsigned *)out=1;return 1;
 }
 int PE_initialize_console(void *p,int op) {
  assert(!p && op==kPEReleaseScreen);++release_calls;
@@ -133,7 +136,8 @@ int main(void) {
  if(getenv("MYRON_TEST_GRAPHICAL"))return test_graphical_boot();
  option=0;boot_progress_init();assert(!boot_progress_active());
  assert(!myron_boot_console_write("inactive",8,1));
- option=2;boot_progress_init();assert(boot_progress_active());
+ option=getenv("MYRON_TEST_TRACE") ? 3 : 2;
+ boot_progress_init();assert(boot_progress_active() && !display.graphical);
  // Boot milestones remain writable beyond both historical timeouts.
  boot_progress_stage("C initialized");test_clock=1000000;boot_progress_poll();
  assert(!myron_boot_progress_state.frozen && myron_boot_progress_state.reason==2);
@@ -490,6 +494,6 @@ int main(void) {
     (root/'test.c').write_text(test)
     subprocess.run([a.cc,'-std=c11','-Wall','-Wextra','-Werror','-DMYRON_EARLY_PROGRESS=1','-fsanitize=address,undefined','-fno-omit-frame-pointer',
                     '-I',str(root),'-I',str(source.parent.resolve()),str(root/'test.c'),'-o',str(root/'test')],check=True)
-    for mode in ({}, {'MYRON_TEST_GRAPHICAL':'1'}):
+    for mode in ({}, {'MYRON_TEST_GRAPHICAL':'1'}, {'MYRON_TEST_TRACE':'1'}):
         subprocess.run([str(root/'test')],check=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0',**mode),timeout=20)
 print('PASS capture and snapshots independent of framebuffer lock, nonblocking text contention and line reset, one console draw per second; earliest shutdown console reasons, wrapping/truncation/non-reboot control and freeze; first reboot source/options/history/user trace, shutdown phases and timeout retention; formatted panic arguments/truncation/nesting, object-failure snapshots, typed buffer ownership/history, bounded ring wrap, contended writer, first-panic retention, lock-independent IRQ rows, early/recursive panic, scanout ownership, persistent mount phases, dropped-event accounting, IRQ refresh, continuous execution past deadlines, bounded rendering, invalid mapping rejection and scanout handoff')

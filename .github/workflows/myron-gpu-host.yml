@@ -11,6 +11,7 @@ on:
       - tests/test_myron_runtime_upgrade.py
       - tests/test_myron_data_export.py
       - tests/test_myron_display_performance.py
+      - tests/test_myron_half_scanout.py
       - scripts/build-turnip-darwin.py
       - patches/mesa/turnip-darwin-kmd.patch
       - .github/workflows/myron-gpu-host.yml
@@ -54,6 +55,7 @@ jobs:
         run: |
           python3 myron-gpu/native/test_display_fences.py --device "$RUNNER_TEMP/myron-iphone27/device/myron27" --cxx g++
           python3 tests/test_myron_display_performance.py --device "$RUNNER_TEMP/myron-iphone27/device/myron27" --cxx g++
+          python3 tests/test_myron_half_scanout.py --device "$RUNNER_TEMP/myron-iphone27/device/myron27" --cxx g++ --target-cc clang
       - name: Exercise portable board and real native backend algorithms
         run: |
           mkdir -p "$RUNNER_TEMP/gpu-checks"

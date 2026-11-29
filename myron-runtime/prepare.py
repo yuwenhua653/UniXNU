@@ -177,5 +177,7 @@ prelink=u/'kits/XnuPrelink'""")
     apply_early_task_evidence(d,replace)
     from display_failure_evidence import apply as apply_display_failure_evidence
     apply_display_failure_evidence(d,replace)
+    from half_scanout import apply as apply_half_scanout
+    apply_half_scanout(d,replace)
 
 if __name__=='__main__':apply(Path(sys.argv[1]))

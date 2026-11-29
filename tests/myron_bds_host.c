@@ -37,7 +37,7 @@ struct BS {EFI_STATUS (*LocateProtocol)(EFI_GUID*,VOID*,VOID**); EFI_STATUS (*In
 static INFO info={1200,2608}; static MODE mode={&info}; static GOP gop;
 static struct BS bs; static struct BS *gBS=&bs;
 static jmp_buf stop;
-static int stop_at, calls[32], count, missing_gop, bad_blt, load_error, draws;
+static int stop_at, calls[32], count, missing_gop, bad_blt, load_error, memory_refused, draws;
 static UINT8 pixels[288][288];
 static VOID checkpoint(int id) {calls[count++]=id;if(stop_at==id)longjmp(stop,1);}
 static EFI_STATUS locate(EFI_GUID*a,VOID*b,VOID**out){*out=missing_gop?NULL:&gop;return missing_gop;}
@@ -57,7 +57,7 @@ static VOID EfiEventGroupSignal(EFI_GUID*g){checkpoint(1);}
 static VOID EfiBootManagerDispatchDeferredImages(VOID){checkpoint(2);}
 static VOID EfiBootManagerUpdateConsoleVariable(int c,EFI_DEVICE_PATH_PROTOCOL*p,VOID*n){checkpoint(3+c);}
 static VOID EfiBootManagerConnectAll(VOID){checkpoint(11);}
-VOID MyronAddBootMemory(VOID){checkpoint(12);}
+BOOLEAN MyronAddBootMemory(VOID){checkpoint(12);return !memory_refused;}
 VOID MyronAuditHandoff(VOID){checkpoint(13);}
 VOID MyronPublishEmbeddedPayload(VOID){checkpoint(14);}
 static VOID Print(const wchar_t *s,...){if(wcsstr(s,L"R64"))checkpoint(15);}
@@ -67,7 +67,7 @@ static VOID CpuDeadLoop(VOID){assert(!"Unexpected deadloop");}
 static int MyronPrimeTouchPower(void) { checkpoint(17); return 0; }
 #endif
 #include "bds-under-test.c"
-static VOID reset(VOID){mStarted=0;mBdsPhase=0;count=0;draws=0;stop_at=0;missing_gop=0;bad_blt=0;load_error=0;memset(pixels,0,sizeof pixels);info.HorizontalResolution=1200;info.VerticalResolution=2608;}
+static VOID reset(VOID){mStarted=0;mBdsPhase=0;count=0;draws=0;stop_at=0;missing_gop=0;bad_blt=0;load_error=0;memory_refused=0;memset(pixels,0,sizeof pixels);info.HorizontalResolution=1200;info.VerticalResolution=2608;}
 int main(VOID){
  gop.Blt=blt;gop.Mode=&mode;bs.LocateProtocol=locate;bs.InstallConfigurationTable=table;
  int ids[]={1,2,3,4,5,10,11,12,13,14,
@@ -90,6 +90,8 @@ int main(VOID){
  reset();PlatformBootManagerBeforeConsole();assert(mBdsPhase==0xB006);PlatformBootManagerAfterConsole();assert(mBdsPhase==0xB017);
  assert(count==(int)(sizeof ids/sizeof ids[0]));assert(!memcmp(calls,ids,sizeof ids));
  PlatformBootManagerAfterConsole();assert(count==(int)(sizeof ids/sizeof ids[0])); /* No second launch. */
+ reset();memory_refused=1;PlatformBootManagerAfterConsole();
+ assert(mBdsPhase==0xB012 && count==3 && calls[2]==12);
  reset();load_error=1;PlatformBootManagerAfterConsole();assert(mBdsPhase==0xB0FF);
  /* Drawing failures never prevent the original boot flow, and never write out of bounds. */
  for(int test=0;test<5;test++){

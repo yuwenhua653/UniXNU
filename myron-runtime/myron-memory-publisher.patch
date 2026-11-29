@@ -1,0 +1,98 @@
+diff --git a/Library/MyronBootManagerLib/BootMemory.c b/Library/MyronBootManagerLib/BootMemory.c
+index 0cd56db..d3e9544 100644
+--- a/Library/MyronBootManagerLib/BootMemory.c
++++ b/Library/MyronBootManagerLib/BootMemory.c
+@@ -230,7 +230,7 @@ STATIC BOOLEAN WindowMaps (VOID)
+   return Hole;
+ }
+ 
+-VOID MyronAddBootMemory (VOID)
++BOOLEAN MyronAddBootMemory (VOID)
+ {
+   VOID *Hob = GetFirstGuidHob (&gMyronBootEntryHobGuid);
+   MYRON_BOOT_ENTRY Entry;
+@@ -251,25 +251,27 @@ VOID MyronAddBootMemory (VOID)
+   Status = gDS->AddMemorySpace (EfiGcdMemoryTypeSystemMemory, MYRON_WINDOW_BASE,
+                               MYRON_WINDOW_SIZE, EFI_MEMORY_WB);
+   DEBUG ((DEBUG_ERROR, "MYRON42: add pre-mapped window status=%r\n", Status));
+-  if (EFI_ERROR (Status)) return;
++  if (EFI_ERROR (Status)) return FALSE;
+   Status = gDS->SetMemorySpaceAttributes (MYRON_WINDOW_BASE, MYRON_WINDOW_SIZE, EFI_MEMORY_WB);
+-  DEBUG ((DEBUG_ERROR, "MYRON42: confirm-WB-attributes status=%r\n", Status));
+-  if (EFI_ERROR (Status)) return;
+-  Status = gBS->AllocatePages (AllocateAddress, EfiLoaderData, 0x80000, &Probe);
+-  DEBUG ((DEBUG_ERROR, "MYRON42: allocate-2GiB base=%lx status=%r\n", Probe, Status));
+-  if (!EFI_ERROR (Status)) {
+-    /* Bounded access check, not a complete RAM or DMA-coherency test. */
+-    volatile UINT64 *First = (VOID *)(UINTN)Probe;
+-    volatile UINT64 *Last = (VOID *)(UINTN)(Probe + 0x80000000 - sizeof (UINT64));
+-    *First = 0x4D59524F4E343200ULL; *Last = ~0x4D59524F4E343200ULL;
+-    BOOLEAN Ok = *First == 0x4D59524F4E343200ULL && *Last == ~0x4D59524F4E343200ULL;
+-    *First = 0; *Last = 0;
+-    DEBUG ((DEBUG_ERROR, "MYRON42: endpoint-access=%u (not full RAM test)\n", Ok));
+-    Status = gBS->FreePages (Probe, 0x80000);
+-    DEBUG ((DEBUG_ERROR, "MYRON42: free-2GiB status=%r\n", Status));
+-  }
+-  DEBUG ((DEBUG_ERROR, "MYRON42: MEMORY END; XNU not loaded by memory test\n"));
+-  return;
++  if (EFI_ERROR (Status)) return FALSE;
++
++  UINTN Pages = EFI_SIZE_TO_PAGES (MYRON_XNU_BYTES);
++  Status = gBS->AllocatePages (AllocateAddress, EfiLoaderData, Pages, &Probe);
++  if (EFI_ERROR (Status)) return FALSE;
++  volatile UINT64 *First = (VOID *)(UINTN)Probe;
++  volatile UINT64 *Middle = (VOID *)(UINTN)(Probe + MYRON_XNU_BYTES / 2);
++  volatile UINT64 *Last = (VOID *)(UINTN)(Probe + MYRON_XNU_BYTES - sizeof (UINT64));
++  *First = 1;
++  *Middle = 2;
++  *Last = 3;
++  BOOLEAN Ok = *First == 1 && *Middle == 2 && *Last == 3;
++  *First = 0;
++  *Middle = 0;
++  *Last = 0;
++  Status = gBS->FreePages (Probe, Pages);
++  DEBUG ((DEBUG_ERROR, "MYRON: XNU RAM bytes=%lx endpoints=%u free=%r\n", MYRON_XNU_BYTES, Ok, Status));
++  return Ok && !EFI_ERROR (Status);
+ Refused:
+-  DEBUG ((DEBUG_ERROR, "MYRON42: MEMORY REFUSED; original FDT/reservations/GCD/EFI/GOP not proven; menu continues\n"));
++  DEBUG ((DEBUG_ERROR, "MYRON: XNU RAM refused by firmware ownership checks\n"));
++  return FALSE;
+ }
+diff --git a/Library/MyronBootManagerLib/MemoryWindow.h b/Library/MyronBootManagerLib/MemoryWindow.h
+index 9892511..d080c35 100644
+--- a/Library/MyronBootManagerLib/MemoryWindow.h
++++ b/Library/MyronBootManagerLib/MemoryWindow.h
+@@ -2,6 +2,7 @@
+ #ifndef MYRON_MEMORY_WINDOW_H
+ #define MYRON_MEMORY_WINDOW_H
+ #define MYRON_WINDOW_BASE 0x8C0000000ULL
+-#define MYRON_WINDOW_SIZE 0x82000000ULL
++#define MYRON_XNU_BYTES 0x100000000ULL
++#define MYRON_WINDOW_SIZE (MYRON_XNU_BYTES + 0x02000000ULL)
+ #define MYRON_WINDOW_END (MYRON_WINDOW_BASE + MYRON_WINDOW_SIZE)
+ #endif
+diff --git a/Library/MyronBootManagerLib/MyronBootManagerLib.c b/Library/MyronBootManagerLib/MyronBootManagerLib.c
+index de00108..75dce75 100644
+--- a/Library/MyronBootManagerLib/MyronBootManagerLib.c
++++ b/Library/MyronBootManagerLib/MyronBootManagerLib.c
+@@ -54,7 +54,7 @@ STATIC VOID MyronBdsPhase (UINT16 Code)
+ 
+ STATIC BOOLEAN mStarted;
+ VOID MyronAuditHandoff (VOID);
+-VOID MyronAddBootMemory (VOID);
++BOOLEAN MyronAddBootMemory (VOID);
+ VOID MyronPublishEmbeddedPayload (VOID);
+ #if !MYRON_MINIMAL
+ STATIC VOID EFIAPI Notify (EFI_EVENT Event, VOID *Context) { }
+@@ -109,7 +109,10 @@ VOID EFIAPI PlatformBootManagerAfterConsole (VOID)
+   DEBUG ((DEBUG_ERROR, "MYRON17: BDS ConnectAll done\n"));
+ #if MYRON_MINIMAL
+   MyronBdsPhase (0xB012);
+-  MyronAddBootMemory ();
++  if (!MyronAddBootMemory ()) {
++    Print (L"MYRON: required XNU memory unavailable\r\n");
++    return;
++  }
+   MyronBdsPhase (0xB013);
+   MyronAuditHandoff ();
+   MyronBdsPhase (0xB014);

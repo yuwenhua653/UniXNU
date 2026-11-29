@@ -1,0 +1,40 @@
+"""Stage the board and its embedded Mu source snapshot for the 4 GiB, two-CPU profile."""
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+BASE_SNAPSHOT = 'c81874564a4ff9e09ec6144d8603f05bbda37da32ea3ed6fd88a568108897b32'
+PROFILE_SNAPSHOT = '583596faff991558e745ceee8f5f58fd6b1137c860ac6c8f0539043cc4f65cf4'
+PUBLISHER_FILES = ('MemoryWindow.h', 'BootMemory.c', 'MyronBootManagerLib.c')
+
+
+def apply(root):
+    path = root / 'device/myron27/fixtures/firmware-source.json'
+    raw = path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != BASE_SNAPSHOT:
+        raise ValueError('Unrecognized myron Mu source snapshot')
+    firmware = json.loads(raw)
+    directory = Path('Library/MyronBootManagerLib')
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        (work / directory).mkdir(parents=True)
+        for name in PUBLISHER_FILES:
+            rel = directory / name
+            row = firmware['files']['Platforms/Xiaomi/myronPkg/' + str(rel)]
+            (work / rel).write_bytes(row['content'].encode())
+        subprocess.run(['patch', '-s', '-F', '0', '-p1', '-i', str(HERE / 'myron-memory-publisher.patch')],
+                       cwd=work, check=True)
+        for name in PUBLISHER_FILES:
+            rel = directory / name
+            content = (work / rel).read_bytes()
+            row = firmware['files']['Platforms/Xiaomi/myronPkg/' + str(rel)]
+            row.update(content=content.decode(), sha256=hashlib.sha256(content).hexdigest())
+    new_snapshot = (json.dumps(firmware, indent=2) + '\n').encode()
+    if hashlib.sha256(new_snapshot).hexdigest() != PROFILE_SNAPSHOT:
+        raise ValueError('Myron 4 GiB firmware snapshot differs from reviewed sources')
+    subprocess.run(['patch', '-s', '-F', '0', '-p1', '-i', str(HERE / 'myron-compute-profile.patch')],
+                   cwd=root, check=True)
+    path.write_bytes(new_snapshot)

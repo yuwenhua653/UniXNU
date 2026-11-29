@@ -68,7 +68,8 @@ if not a.source_repo or (repo/'myron-setup-data.patch').exists():
 from payload_adt import parse as parse_adt
 embedded_adt=parse_adt(read('Payloads/kernel.macho.adt'))
 chosen=embedded_adt['/device-tree/chosen']
-board_adt=tomllib.loads((device/'board.toml').read_text())['adt']
+board=tomllib.loads((device/'board.toml').read_text())
+board_adt=board['adt']
 gop_mode={'display-scale':3,'display-rotation':0}
 if a.source_repo:
     # Historical recovery verifies the display declarations of its own pinned board.
@@ -144,7 +145,18 @@ if not a.source_repo or 'boot-progress=3' in args:
     need(len(mask)==512 and mask in kernel,'Final kernel is missing graphical boot artwork')
 else:
     need('boot-progress=2' in args,'Historical recorder argument missing')
-need({'myron27-dyld-startup=1','cpus=1','launchd_log_serial=1','log=1'}<=set(e['args'].split()),'Continuous startup arguments missing')
+need({'myron27-dyld-startup=1','launchd_log_serial=1','log=1'}<=set(args),'Continuous startup arguments missing')
+compute_profile = int(board['payload']['adt']['owned_memory_size'], 0) == 0x100000000
+if compute_profile:
+    expected_cpu_args = {'cpus=2','sheng-smp=1','armcpu-self-ipi=1'}
+    cpu_args = [token for token in args if token.split('=', 1)[0] in
+                {'cpus','cpumask','sheng-smp','sheng-smp-gic','armcpu-self-ipi','armcpu-spi-ipi','armcpu-skip-gic'}]
+    need(sorted(cpu_args) == sorted(expected_cpu_args), 'Wrong CPU startup/interrupt policy in final FAT')
+    for key, value in [('dram-base', 0x8c0000000), ('dram-size', 0x102000000), ('darwinboot-memory-size', 0x100000000)]:
+        need(chosen.get(key) == value.to_bytes(8,'little'), 'Wrong RAM geometry in final FAT: '+key)
+    need('_myron_compute_snapshot' in definitions, 'Final kernel lacks the myron RAM/CPU observer')
+else:
+    need(a.source_repo and args.count('cpus=1') == 1, 'Historical CPU profile requires exact recovery sources')
 need(DISPLAY_ARGUMENTS<=set(e['args'].split()),'Continuous CPU-display arguments missing')
 h=lambda n:hashes['EFI/UniXNU/Payloads/'+n]
 header=(f'#define MYRON_KERNEL_FAT_BYTES 0x{len(fat):x}ULL\n#define MYRON_KERNEL_FAT_CRC32 0x{zlib.crc32(fat):08x}U\n'
@@ -171,7 +183,14 @@ need(fv['full_fd_unpacked'] and fv['actual_compile_commands_checked']>=400 and f
 need(fw['payload']==proof and host['kernel_sha256']==sha(kernel) and host['fat_sha256']==sha(fat),'Build/qualification payload mismatch')
 need(host['root_sidecars_checked'] and host['root_sidecar_failure_cases']==12 and host['byte_equality_at_handoff'],'Incomplete root handoff test')
 need(fw['source_stage']['driver_staged_sha256']==host['driver_sha256'] and fw['source_stage']['stream_source_sha256']==host['stream_source_sha256'],'Loader source mismatch')
-for name,digest in bp.PUBLISHERS.items():need(fw['board_source_hashes'][name]==digest,'Memory publisher changed')
+if compute_profile:
+    from firmware_memory_contract import EXPECTED
+    for name in bp.PUBLISHERS:
+        need(fw['board_source_hashes'][name] == EXPECTED[name], 'Unexpected 4 GiB memory publisher: '+name)
+    need(host['owned_memory_bytes'] == fw['source_stage']['owned_memory_bytes'] == 0x100000000 and
+         host['memory']['window_bytes'] == 0x102000000, 'Final loader did not exercise the 4 GiB handoff')
+else:
+    for name,digest in bp.PUBLISHERS.items():need(fw['board_source_hashes'][name]==digest,'Memory publisher changed')
 if 'boot-progress=3' in args:
     if (device/'touch/MyronFirmwareTouch.h').is_file():
         for header in ('MyronFirmwareTouch.h', 'MyronTouchPower.h'):

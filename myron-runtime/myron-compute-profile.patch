@@ -1,0 +1,715 @@
+diff --git a/device/myron27/board.toml b/device/myron27/board.toml
+index d42a9fa..e4169be 100644
+--- a/device/myron27/board.toml
++++ b/device/myron27/board.toml
+@@ -37,12 +37,12 @@ size_mib = 88
+ loader = "firmware"
+ title = "MYRON upstream 27 migration"
+ # Mixed fileset TEXT overlaps PRELINK_TEXT; retain safe live mapping attributes.
+-kernel_args = ["-v", "serial=3", "cpus=1", "use_contiguous_hint=0", "boot-progress=2"]
++kernel_args = ["-v", "serial=3", "cpus=2", "sheng-smp=1", "armcpu-self-ipi=1", "use_contiguous_hint=0", "boot-progress=2"]
+ 
+ [payload.adt]
+ unique_chip_id = "required"
+ chip_id = "0x8030"
+-owned_memory_size = "0x80000000"
++owned_memory_size = "0x100000000"
+ 
+ [adt.chosen.u32]
+ # XNU 12377 requires an explicit boot-loader CTRR declaration before DTrace
+diff --git a/device/myron27/boot_assets.py b/device/myron27/boot_assets.py
+index 2242262..09d9b49 100644
+--- a/device/myron27/boot_assets.py
++++ b/device/myron27/boot_assets.py
+@@ -146,7 +146,7 @@ def capacity(kernel, data_bytes, trust_bytes, kernel_transport_bytes=None, addon
+     used=align(used+addon_bytes,16384)
+     require(0 < data_bytes <= data_seed.MAX_PACKED and 0 < trust_bytes <= 16*1024*1024,
+             'Sidecar outside loader bounds')
+-    require(used <= 0x80000000-0x200000,'Boot assets exceed owned memory window')
++    require(used <= 0x100000000-0x200000,'Boot assets exceed owned memory window')
+     # Leave 1 MiB for FAT metadata/cluster slack; final mtools readback still required.
+     stored=kernel.stat().st_size if kernel_transport_bytes is None else kernel_transport_bytes
+     require(32<=stored<=128*1024*1024,"Kernel transport outside loader bounds")
+@@ -154,7 +154,7 @@ def capacity(kernel, data_bytes, trust_bytes, kernel_transport_bytes=None, addon
+     require(staged <= FAT_BYTES-1024*1024,'Boot assets exceed 88 MiB FAT budget')
+     return dict(kernel_virtual_span=span,loader_used_upper_bound=used,
+                 fat_content_upper_bound=staged,fat_reserved_bytes=1024*1024,
+-                owned_memory_bytes=0x80000000,fat_bytes=FAT_BYTES)
++                owned_memory_bytes=0x100000000,fat_bytes=FAT_BYTES)
+ 
+ 
+ def prepare(kernel, root_bundle, root_report, prelink_report, static, system, out, startup_probe=False,kernel_transport_bytes=None):
+diff --git a/device/myron27/boot_reference.py b/device/myron27/boot_reference.py
+index dda1dc4..ec2eb32 100644
+--- a/device/myron27/boot_reference.py
++++ b/device/myron27/boot_reference.py
+@@ -46,7 +46,7 @@ def recover(path):
+     seed = parse(adt)['/device-tree/chosen']['unique-chip-id']
+     require(len(seed) == 8 and seed not in (bytes(8), struct.pack('<Q', 1)),
+             'Retained reference cannot use an empty or CI fixture ECID')
+-    validate(adt, adt)
++    validate(adt, adt, retained=True)
+     require(digest(path) == BOOT_SHA256, 'Retained boot changed during extraction')
+     return adt, dict(source='retained-boot-20261105', boot_sha256=BOOT_SHA256,
+                      reference_adt_sha256=ADT_SHA256, reference_adt_bytes=ADT_BYTES,
+diff --git a/device/myron27/build_payload.py b/device/myron27/build_payload.py
+index 81b7ef4..6706ecc 100644
+--- a/device/myron27/build_payload.py
++++ b/device/myron27/build_payload.py
+@@ -51,7 +51,7 @@ for f in (a.upstream / 'profiles/arch/arm64e/profile.toml', a.soc / 'soc.toml',
+     config = merge(config, tomllib.loads(f.read_text()))
+ assert config['board']['example'] is True
+ spec = config['payload']; assert spec['size_mib'] == 88 and spec['volume'] == 'MYRON'
+-line = check_args(spec['kernel_args']); assert line == '-v serial=3 cpus=1 use_contiguous_hint=0 boot-progress=2'
++line = check_args(spec['kernel_args']); assert line == '-v serial=3 cpus=2 sheng-smp=1 armcpu-self-ipi=1 use_contiguous_hint=0 boot-progress=2'
+ assets = None
+ if a.root_bundle:
+     from boot_assets import prepare
+diff --git a/device/myron27/drivers/ArmCpu/ArmCpu.cpp b/device/myron27/drivers/ArmCpu/ArmCpu.cpp
+index 185f548..e35d2a4 100644
+--- a/device/myron27/drivers/ArmCpu/ArmCpu.cpp
++++ b/device/myron27/drivers/ArmCpu/ArmCpu.cpp
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: BSD-2-Clause-Patent
+ #include <IOKit/IOCPU.h>
++#include <libkern/libkern.h>
+ #include <IOKit/IODeviceTreeSupport.h>
+ #include <IOKit/IOMemoryDescriptor.h>
+ #include <libkern/c++/OSData.h>
+@@ -13,7 +14,10 @@ extern "C" void rtclock_intr (unsigned int);
+ // Kernel-internal entries used for secondary CPU startup (Darwin 23 osfmk).
+ extern "C" vm_offset_t ml_static_vtop (vm_offset_t);
+ extern "C" char LowResetVectorBase[], LowResetVectorEnd[], ResetHandlerData[], const_boot_args[];
+-extern "C" kern_return_t processor_start (processor_t);
++// XNU 12377 boots a CPU inside ml_processor_register().
++extern "C" uint64_t ml_get_booter_memory_size (void);
++extern "C" void ml_cpu_init_completed (void);
++extern "C" uint64_t max_mem;
+ extern "C" kern_return_t kernel_thread_start (void (*) (void *, wait_result_t), void *, thread_t *);
+ extern "C" void thread_deallocate (thread_t);
+ extern "C" thread_t current_thread (void);
+@@ -39,13 +43,14 @@ volatile uint32_t armcpu_irq_phase = 0,armcpu_irq_id = 1023;
+ volatile uint64_t armcpu_irq_long_drains = 0;
+ volatile uint32_t armcpu_irq_drain_most = 0;
+ volatile uint32_t armcpu_quiesce_calls = 0,armcpu_halt_calls = 0;
+-// Secondary-CPU bring-up evidence (sheng-smp=1). Step values: 1 nub started, 2 registered, 3 start thread running,
++// Secondary-CPU bring-up evidence (sheng-smp=1). Step values: 1 nub started, 2 registration queued, 3 registering with XNU,
+ // 4 PSCI CPU_ON issued, 5 entered initCPU on the new core, 6 GIC redistributor ready, 7 running.
+ volatile uint32_t armcpu_smp_requested = 0, armcpu_smp_running = 0, armcpu_smp_conduit = 0;
+ volatile uint32_t armcpu_smp_step[8], armcpu_smp_mpidr[8], armcpu_smp_seen_mpidr[8], armcpu_smp_fail[8], armcpu_boot_mpidr = 0;
+ // System registers seen on each secondary core at initCPU entry: CurrentEL, SCTLR_EL1, TCR_EL1, MAIR_EL1 (low words), MIDR_EL1.
+ volatile uint32_t armcpu_smp_sys[8][5], armcpu_boot_sys[5];
+ volatile int32_t armcpu_smp_psci_rc[8];
++static uint32_t myron_cross_ipis[8];
+ }
+ 
+ #define ARMCPU_SMP_SLOTS 8
+@@ -72,8 +77,8 @@ class ArmCpu : public IOCPU {
+   bool finishSecondary (void);
+   static void drainPending (void);
+   bool prepareGic (void);
+-  void startSecondary (void);
+-  static void startThread (void *argument, wait_result_t);
++  void queueRegistration (void);
++  static void registerSecondaryThread (void *argument, wait_result_t);
+   void enableGic (void);
+   void interrupt (void);
+   static void dispatch (void *target, void *, void *, int);
+@@ -395,12 +400,6 @@ bool ArmCpu::start (IOService *provider)
+   unsigned skip = 0;
+   PE_parse_boot_argn ("armcpu-skip-gic", &skip, sizeof (skip));
+   skipGic = skip != 0;
+-  unsigned selfIpi = 0;
+-  PE_parse_boot_argn ("armcpu-self-ipi", &selfIpi, sizeof (selfIpi));
+-  gSelfIpi = selfIpi == 1;
+-  unsigned spiIpi = 0;
+-  PE_parse_boot_argn ("armcpu-spi-ipi", &spiIpi, sizeof (spiIpi));
+-  gSpiIpi = spiIpi == 1;
+   unsigned diagnostic = 0;
+   PE_parse_boot_argn("armcpu-diagnostics", &diagnostic, sizeof(diagnostic));
+   diagnosePower=diagnostic==1;
+@@ -411,6 +410,7 @@ bool ArmCpu::start (IOService *provider)
+   secondary = logicalId != static_cast<uint32_t> (ml_get_boot_cpu_number ());
+   if (secondary) {
+     if (!IOCPU::start (provider)) { return false; }
++    armcpu_smp_psci_rc[logicalId] = -1002;
+     armcpu_smp_step[logicalId] = 1;
+     affinity = physical;
+     armcpu_smp_mpidr[logicalId] = physical;
+@@ -418,7 +418,7 @@ bool ArmCpu::start (IOService *provider)
+     if (cpuName == nullptr) { return false; }
+     retain ();
+     __atomic_store_n (&gPending[logicalId], this, __ATOMIC_RELEASE);
+-    if (gBootRegistered != 0) { drainPending (); }
++    if (__atomic_load_n (&gBootRegistered, __ATOMIC_ACQUIRE)) { drainPending (); }
+     return true;
+   } else {
+     uint64_t bootMpidr;
+@@ -435,6 +435,12 @@ bool ArmCpu::start (IOService *provider)
+   info.cluster_id = static_cast<uint32_t> (ml_get_cluster_number (physical));
+   info.cluster_type = clusterType (physical);
+   setCPUNumber (info.log_id);
++  unsigned selfIpi = 0;
++  PE_parse_boot_argn ("armcpu-self-ipi", &selfIpi, sizeof (selfIpi));
++  gSelfIpi = selfIpi == 1;
++  unsigned spiIpi = 0;
++  PE_parse_boot_argn ("armcpu-spi-ipi", &spiIpi, sizeof (spiIpi));
++  gSpiIpi = spiIpi == 1;
+   unsigned smp = 0;
+   PE_parse_boot_argn ("sheng-smp", &smp, sizeof (smp));
+   gSmpWanted = smp != 0;
+@@ -470,7 +476,7 @@ void ArmCpu::drainPending (void)
+ {
+   for (unsigned id = 1; id < ARMCPU_SMP_SLOTS; id++) {
+     ArmCpu *cpu = __atomic_exchange_n (&gPending[id], static_cast<ArmCpu *> (nullptr), __ATOMIC_ACQ_REL);
+-    if (cpu != nullptr) { cpu->finishSecondary (); }
++    if (cpu != nullptr) { cpu->queueRegistration (); }
+   }
+ }
+ 
+@@ -486,14 +492,14 @@ bool ArmCpu::finishSecondary (void)
+   info.log_id = logicalId;
+   info.cluster_id = static_cast<uint32_t> (ml_get_cluster_number (static_cast<uint32_t> (affinity)));
+   info.cluster_type = clusterType (static_cast<uint32_t> (affinity));
++  // startCPU / initCPU can run before ml_processor_register returns.
++  setCPUNumber (info.log_id);
++  setCPUState (kIOCPUStateUninitalized);
++  armcpu_smp_step[logicalId] = 3;
+   perfmon_interrupt_handler_func pmi = nullptr;
+   kern_return_t status = ml_processor_register (&info, &machProcessor, &ipi_handler, &pmi);
+   if (status != KERN_SUCCESS) { armcpu_smp_fail[logicalId] = 4; return false; }
+-  setCPUNumber (info.log_id);
+-  armcpu_smp_step[logicalId] = 2;
+-  setCPUState (kIOCPUStateUninitalized);
+   registerService ();
+-  startSecondary ();
+   return true;
+ }
+ 
+@@ -527,27 +533,28 @@ static int64_t psciCall (bool hvc, uint64_t function, uint64_t a, uint64_t b, ui
+   return static_cast<int64_t> (x0);
+ }
+ 
+-void ArmCpu::startThread (void *argument, wait_result_t)
++void ArmCpu::registerSecondaryThread (void *argument, wait_result_t)
+ {
+-  ArmCpu *self = static_cast<ArmCpu *> (argument);
+-  armcpu_smp_step[self->logicalId] = 3;
+-  // Blocks until the new core reaches the scheduler; a core that never arrives only stalls this helper thread.
+-  processor_start (self->machProcessor);
+-  // Once every secondary core has started, the scheduler sets up its cluster edges (Edge migration and steal rules).
+-  static uint32_t started = 0;
+-  // armcpu-edge=0 leaves the Edge matrix all-disallowed (no thread moves between clusters). On iPadOS 27 the matrix fails the scheduler's
+-  // own consistency check, which the kernel now reports instead of asserting.
+-  unsigned edge = 0;
+-  PE_parse_boot_argn ("armcpu-edge", &edge, sizeof (edge));
+-  if (__atomic_add_fetch (&started, 1U, __ATOMIC_ACQ_REL) + 1 == ml_get_topology_info ()->num_cpus && edge != 0) { ml_cpu_init_completed (); }
++  ArmCpu *cpu = static_cast<ArmCpu *>(argument);
++  if (cpu->finishSecondary () && armcpu_smp_psci_rc[cpu->logicalId] == 0) {
++    // The boot CPU registered before drainPending. In XNU 12377 the last
++    // registration has already issued processor_boot. The scheduler waits
++    // for those starts to complete inside ml_cpu_init_completed.
++    static unsigned registeredSecondaries = 0;
++    if (__atomic_add_fetch (&registeredSecondaries, 1U, __ATOMIC_ACQ_REL) + 1 ==
++        ml_get_topology_info ()->num_cpus) {
++      ml_cpu_init_completed ();
++    }
++  }
+   thread_terminate (current_thread ());
+ }
+ 
+-void ArmCpu::startSecondary (void)
++void ArmCpu::queueRegistration (void)
+ {
+   thread_t thread;
+-  if (kernel_thread_start (&ArmCpu::startThread, this, &thread) != KERN_SUCCESS) {
+-    armcpu_smp_psci_rc[logicalId] = -1000;
++  armcpu_smp_step[logicalId] = 2;
++  if (kernel_thread_start (&ArmCpu::registerSecondaryThread, this, &thread) != KERN_SUCCESS) {
++    armcpu_smp_fail[logicalId] = 5;
+     return;
+   }
+   thread_deallocate (thread);
+@@ -562,7 +569,7 @@ void ArmCpu::initCPU (bool boot)
+     __asm__ volatile ("mrs %0, mpidr_el1" : "=r" (mpidr));
+     armcpu_smp_seen_mpidr[logicalId] = static_cast<uint32_t> (mpidr);
+     // A failure is recorded and the core parked (rather than a panic that hides the other cores' state).
+-    if ((mpidr & 0xffff) != (affinity & 0xffff)) { armcpu_smp_fail[logicalId] = 1; parkCore (); }
++    if ((mpidr & 0xff00ffffffULL) != (affinity & 0xff00ffffffULL)) { armcpu_smp_fail[logicalId] = 1; parkCore (); }
+     if (!gRemoteGic && !wakeRedistributor (true)) { armcpu_smp_fail[logicalId] = 2; parkCore (); }
+     armcpu_smp_step[logicalId] = 6;
+     enableGic ();
+@@ -573,7 +580,7 @@ void ArmCpu::initCPU (bool boot)
+     enableCPUTimeBase (true);
+     setCPUState (kIOCPUStateRunning);
+     armcpu_smp_step[logicalId] = 7;
+-    armcpu_smp_running = armcpu_smp_running + 1;
++    __atomic_fetch_add (&armcpu_smp_running, 1, __ATOMIC_RELAXED);
+     // XNU clears SIGPdisabled for a core the first time that core takes an IPI, and cpu_signal() silently skips a core until then; Apple's
+     // CPU driver provokes it with a self-IPI from initCPU (osfmk/kern/machine.c, processor_up).
+     if (gSelfIpi) { signalCPU (this); }
+@@ -618,20 +625,20 @@ void ArmCpu::interrupt (void)
+     ++drained;
+     if(diagnosePower && drained>1000000)panic("ArmCpu: IRQ drain exceeds 1000000 id=%llx timer=%llu IPI=%llu",id,armcpu_timer_interrupts,armcpu_ipi_interrupts);
+     if ((id & 0xffffff) == 27) {
+-      armcpu_timer_interrupts = armcpu_timer_interrupts + 1;
+-      armcpu_core_timer[logicalId & 7] = armcpu_core_timer[logicalId & 7] + 1;
++      __atomic_fetch_add (&armcpu_timer_interrupts, 1, __ATOMIC_RELAXED);
++      __atomic_fetch_add (&armcpu_core_timer[logicalId & 7], 1, __ATOMIC_RELAXED);
+       armcpu_irq_phase=2;
+       rtclock_intr (0);
+       armcpu_irq_phase=3;
+     } else if ((id & 0xffffff) == 0) {
+-      armcpu_ipi_interrupts = armcpu_ipi_interrupts + 1;
+-      armcpu_core_sgi[logicalId & 7] = armcpu_core_sgi[logicalId & 7] + 1;
++      __atomic_fetch_add (&armcpu_ipi_interrupts, 1, __ATOMIC_RELAXED);
++      __atomic_fetch_add (&armcpu_core_sgi[logicalId & 7], 1, __ATOMIC_RELAXED);
+       armcpu_irq_phase=4;
+       if (ipi_handler != nullptr) { ipi_handler (); }
+       armcpu_irq_phase=5;
+     } else if (gSpiIpi && (id & 0xffffff) >= kIpiSpiBase && (id & 0xffffff) < kIpiSpiBase + 8) {
+-      armcpu_ipi_interrupts = armcpu_ipi_interrupts + 1;
+-      armcpu_core_sgi[logicalId & 7] = armcpu_core_sgi[logicalId & 7] + 1;
++      __atomic_fetch_add (&armcpu_ipi_interrupts, 1, __ATOMIC_RELAXED);
++      __atomic_fetch_add (&armcpu_core_sgi[logicalId & 7], 1, __ATOMIC_RELAXED);
+       armcpu_irq_phase = 4;
+       if (ipi_handler != nullptr) { ipi_handler (); }
+       armcpu_irq_phase = 5;
+@@ -668,7 +675,10 @@ void ArmCpu::signalCPU (IOCPU *target)
+   uint64_t aff = peer->signalTarget ();
+   uint64_t sgi = ((aff & 0xff00000000ULL) << 16) | ((aff & 0xff0000) << 16) |
+                  ((aff & 0xff00) << 8) | (1ULL << (aff & 0xff));
+-  armcpu_ipi_sent = armcpu_ipi_sent + 1;
++  __atomic_fetch_add (&armcpu_ipi_sent, 1ULL, __ATOMIC_RELAXED);
++  if (peer != this) {
++    __atomic_fetch_add (&myron_cross_ipis[peer->logicalId], 1U, __ATOMIC_RELAXED);
++  }
+   if (gSpiIpi) { spiIpiSend (gDist, peer->logicalId & 7); return; }
+   __asm__ volatile ("dsb ishst\n\tmsr icc_sgi1r_el1, %0\n\tisb" :: "r" (sgi) : "memory");
+ }
+@@ -873,3 +883,26 @@ extern "C" uint64_t armcpu_spi_count (uint32_t intid)
+   }
+   return 0;
+ }
++
++// The two-core profile uses CPU0 and the first secondary. All fields are
++// sampled by the existing periodic log worker. No CPU registers are poked.
++extern "C" __attribute__((used, noinline)) size_t myron_compute_snapshot (char *out, size_t capacity)
++{
++  if (out == nullptr || capacity == 0) { return 0; }
++  const unsigned mibShift = 20;
++  int n = snprintf (out, capacity,
++      "[myron compute] boot_mib=%llu vm_mib=%llu topology=%u secondary_running=%u "
++      "cpu1_step=%u target=%x seen=%x psci=%d fail=%u timer=%u/%u ipi=%u/%u cross_to=%u/%u\n",
++      (unsigned long long)(ml_get_booter_memory_size () >> mibShift),
++      (unsigned long long)(max_mem >> mibShift),
++      (unsigned)ml_get_topology_info ()->num_cpus,
++      __atomic_load_n (&armcpu_smp_running, __ATOMIC_RELAXED), armcpu_smp_step[1],
++      armcpu_smp_mpidr[1], armcpu_smp_seen_mpidr[1], armcpu_smp_psci_rc[1], armcpu_smp_fail[1],
++      __atomic_load_n (&armcpu_core_timer[0], __ATOMIC_RELAXED),
++      __atomic_load_n (&armcpu_core_timer[1], __ATOMIC_RELAXED),
++      __atomic_load_n (&armcpu_core_sgi[0], __ATOMIC_RELAXED),
++      __atomic_load_n (&armcpu_core_sgi[1], __ATOMIC_RELAXED),
++      __atomic_load_n (&myron_cross_ipis[0], __ATOMIC_RELAXED),
++      __atomic_load_n (&myron_cross_ipis[1], __ATOMIC_RELAXED));
++  return n <= 0 ? 0 : ((size_t)n < capacity ? (size_t)n : capacity - 1);
++}
+diff --git a/device/myron27/dts/myron.dts b/device/myron27/dts/myron.dts
+index 2cc9164..93a59cd 100644
+--- a/device/myron27/dts/myron.dts
++++ b/device/myron27/dts/myron.dts
+@@ -4,10 +4,10 @@
+ / {
+     model = "Xiaomi Redmi K90 Pro Max (myron)";
+     compatible = "xiaomi,myron", "qcom,sm8850";
+-    // Preserve R90's window. Firmware must still validate FDT/EFI/GCD/GOP
+-    // exclusions before publishing this memory to a new kernel.
++    // The bootloader lists a 5 GiB bank here. BDS independently checks
++    // the 4 GiB allocation plus 32 MiB of alignment space on each boot.
+     memory@8c0000000 {
+         device_type = "memory";
+-        reg = <8 0xc0000000 0 0x82000000>;
++        reg = <8 0xc0000000 1 0x02000000>;
+     };
+ };
+diff --git a/device/myron27/firmware_memory_contract.py b/device/myron27/firmware_memory_contract.py
+index 5c10395..93dece5 100644
+--- a/device/myron27/firmware_memory_contract.py
++++ b/device/myron27/firmware_memory_contract.py
+@@ -1,12 +1,5 @@
+ #!/usr/bin/env python3
+-"""Prevent restoring the old R54 memory publisher into an iOS 27 image.
+-
+-These source digests belong to the reviewed 2026-11-04 entry firmware, whose
+-FD SHA256 is 00a1e6730ef171cbb73afbc09f5648f7d811b6da667ad8e4785ab7a5f77e0c68.
+-Repository HEAD alone does not cover the locally prepared board sources.
+-The 2026-11-13 BDS progress renderer changes no memory-publisher calls.
+-Changes to this contract require reviewing the corresponding memory publisher.
+-"""
++"""Bind the build to the reviewed myron 4 GiB publisher and its BDS caller."""
+ import hashlib
+ 
+ # Exact R54 archive inputs. Restoration is permitted only for these bytes;
+@@ -20,7 +13,7 @@ ARCHIVED = {
+         'c02ff616cfbeb7e469a9cadd7565eda7d89d7ed8b231ca79a61db44ac929c78c',
+ }
+ 
+-EXPECTED = {
++PREVIOUS = {
+     'Library/MyronBootManagerLib/BootMemory.c':
+         '2aaa607ee7cb004ecd3a99fdb0a2be2d9524a815a3cacf99da04531b5b165400',
+     'Library/MyronBootManagerLib/MemoryWindow.h':
+@@ -30,6 +23,13 @@ EXPECTED = {
+ }
+ 
+ 
++EXPECTED = {
++    'Library/MyronBootManagerLib/MemoryWindow.h': '4e124d367e9e1aa3d9352ff984adf9ea8b9e64170c2f5bce0e2ff8c49ec7f33f',
++    'Library/MyronBootManagerLib/BootMemory.c': '9b6acc740a02168728f8c0405e699e2402ae5a8523f2e42b5aafc2453333163e',
++    'Library/MyronBootManagerLib/MyronBootManagerLib.c': '58accef9629b6f6790d41cf8747edf40a43599fc43cc338e2ab5a7dc1bca4175',
++}
++
++
+ def check_hashes(hashes):
+     mismatches = [name for name, digest in EXPECTED.items() if hashes.get(name) != digest]
+     if mismatches:
+@@ -48,23 +48,10 @@ def reviewed_sources(board):
+         raw = (board / name).read_bytes()
+         digest = hashlib.sha256(raw).hexdigest()
+         if digest != expected:
+-            if digest != ARCHIVED[name]:
++            if digest not in (ARCHIVED[name], PREVIOUS[name]):
+                 raise ValueError('Unknown firmware memory source: ' + name)
+-            text = raw.decode('utf-8')
+-            if name.endswith('/MemoryWindow.h'):
+-                text = text.replace('0xE0600000ULL', '0x8C0000000ULL').replace('0x12000000ULL', '0x82000000ULL')
+-            elif name.endswith('/BootMemory.c'):
+-                text = text.replace('0x10000, &Probe', '0x80000, &Probe')
+-                text = text.replace('0x10000000 - sizeof', '0x80000000 - sizeof')
+-                text = text.replace('FreePages (Probe, 0x10000)', 'FreePages (Probe, 0x80000)')
+-                text = text.replace('256MiB', '2GiB')
+-            else:
+-                # The archived BDS is accepted only by the exact digest above.
+-                # Restore its reviewed successor, including pre-console progress.
+-                from prepare_firmware_source import snapshot
+-                text = snapshot()['files'][
+-                    'Platforms/Xiaomi/myronPkg/' + name]['content']
+-            raw = text.encode('utf-8')
++            from prepare_firmware_source import snapshot
++            raw = snapshot()['files']['Platforms/Xiaomi/myronPkg/' + name]['content'].encode()
+         result[name] = raw
+     check_hashes({name: hashlib.sha256(raw).hexdigest() for name, raw in result.items()})
+     return result
+diff --git a/device/myron27/loader/Handoff.h b/device/myron27/loader/Handoff.h
+index 550456a..3f2161e 100644
+--- a/device/myron27/loader/Handoff.h
++++ b/device/myron27/loader/Handoff.h
+@@ -7,20 +7,36 @@ extern CONST UINT8 MyronHandoffStart[], MyronHandoffEnd[];
+ UINT64 EFIAPI MyronTranslatePage (UINT64 Address);
+ typedef VOID (EFIAPI *MYRON_ENTRY)(UINT64, UINT64, UINT64, UINT64, UINT64, UINT64);
+ 
+-// Restrict initial hardware qualification to the boot CPU; other CPUs must
+-// pass the same EL1/EL0 checks before lifting this limit.
+-STATIC BOOLEAN MyronSingleCpu (CONST CHAR8 *Line)
++// The original single-core profile and the myron two-core trial use distinct
++// interrupt policies. Reject duplicate, incomplete or conflicting selections.
++STATIC BOOLEAN MyronCpuProfile (CONST CHAR8 *Line)
+ {
+-  UINTN Start, End, Count = 0;
+-  for (Start = 0; Line[Start] != 0; Start = End) {
+-    while (Line[Start] == ' ' || Line[Start] == '\t') Start++;
+-    End = Start;
+-    while (Line[End] != 0 && Line[End] != ' ' && Line[End] != '\t') End++;
+-    if ((End - Start >= 5) && CompareMem (Line + Start, "cpus=", 5) == 0) {
+-      if (End - Start != 6 || Line[Start + 5] != '1' || ++Count != 1) return FALSE;
++  UINTN Cpus = 0;
++  BOOLEAN Smp = FALSE, SelfIpi = FALSE;
++  while (*Line != 0) {
++    while (*Line == ' ' || *Line == '\t') Line++;
++    CONST CHAR8 *Token = Line;
++    while (*Line != 0 && *Line != ' ' && *Line != '\t') Line++;
++    UINTN N = (UINTN)(Line - Token);
++    UINTN Key = 0;
++    while (Key < N && Token[Key] != '=') Key++;
++    if (Key == 4 && CompareMem (Token, "cpus", Key) == 0) {
++      if (Cpus != 0 || N != 6 || (Token[5] != '1' && Token[5] != '2')) return FALSE;
++      Cpus = Token[5] - '0';
++    } else if (Key == 9 && CompareMem (Token, "sheng-smp", Key) == 0) {
++      if (Smp || N != 11 || Token[10] != '1') return FALSE;
++      Smp = TRUE;
++    } else if (Key == 15 && CompareMem (Token, "armcpu-self-ipi", Key) == 0) {
++      if (SelfIpi || N != 17 || Token[16] != '1') return FALSE;
++      SelfIpi = TRUE;
++    } else if ((Key == 7 && CompareMem (Token, "cpumask", Key) == 0) ||
++               (Key == 14 && CompareMem (Token, "armcpu-spi-ipi", Key) == 0) ||
++               (Key == 15 && CompareMem (Token, "armcpu-skip-gic", Key) == 0) ||
++               (Key == 13 && CompareMem (Token, "sheng-smp-gic", Key) == 0)) {
++      return FALSE;
+     }
+   }
+-  return Count == 1;
++  return (Cpus == 1 && !Smp && !SelfIpi) || (Cpus == 2 && Smp && SelfIpi);
+ }
+ 
+ STATIC BOOLEAN MyronPacField (UINT64 Value) { return Value != 0 && Value != 15; }
+diff --git a/device/myron27/loader/MyronMemory.h b/device/myron27/loader/MyronMemory.h
+index 360f476..5e7e12c 100644
+--- a/device/myron27/loader/MyronMemory.h
++++ b/device/myron27/loader/MyronMemory.h
+@@ -3,8 +3,8 @@
+ #define MYRON_MEMORY_H
+ /* R82: only the runtime FDT/GCD/EFI-validated high window is eligible.
+  * 32 MiB margin permits matching the native kernel's 2 MiB offset. */
+-#define MYRON_OWNED_MEMORY_SIZE 0x80000000ULL
++#define MYRON_OWNED_MEMORY_SIZE 0x100000000ULL
+ #define MYRON_MEMORY_WINDOW_BASE 0x8C0000000ULL
+-#define MYRON_MEMORY_WINDOW_SIZE 0x82000000ULL
++#define MYRON_MEMORY_WINDOW_SIZE (MYRON_OWNED_MEMORY_SIZE + 0x02000000ULL)
+ #define MYRON_MEMORY_WINDOW_END (MYRON_MEMORY_WINDOW_BASE + MYRON_MEMORY_WINDOW_SIZE)
+ #endif
+diff --git a/device/myron27/payload_adt.py b/device/myron27/payload_adt.py
+index 651f1fa..f79a061 100644
+--- a/device/myron27/payload_adt.py
++++ b/device/myron27/payload_adt.py
+@@ -33,7 +33,7 @@ def parse(blob):
+     return nodes
+ 
+ 
+-def validate(blob, reference, root_uuid=None, addon=False):
++def validate(blob, reference, root_uuid=None, addon=False, *, retained=False):
+     new, old = parse(blob), parse(reference)
+     root = '/device-tree'; chosen = new[root + '/chosen']
+     assert new[root]['model'] == b'iPhone12,1\0'
+@@ -44,8 +44,18 @@ def validate(blob, reference, root_uuid=None, addon=False):
+     assert len(chosen['unique-chip-id']) == 8 and any(chosen['unique-chip-id'])
+     assert len(chosen['random-seed']) == 256 and any(chosen['random-seed'])
+     assert chosen.get('kernel-ctrr-to-be-enabled') == struct.pack('<I', 0)
+-    for key, value in [('dram-base', 0x8c0000000), ('dram-size', 0x82000000), ('darwinboot-memory-size', 0x80000000)]:
+-        assert chosen[key] == old[root + '/chosen'][key] == struct.pack('<Q', value)
++    def memory_geometry(props):
++        return tuple(struct.unpack('<Q', props[k])[0] for k in
++                     ('dram-base', 'dram-size', 'darwinboot-memory-size'))
++
++    historical = (0x8c0000000, 0x82000000, 0x80000000)
++    current = (0x8c0000000, 0x102000000, 0x100000000)
++    previous = old[root + '/chosen']
++    # The immutable private reference carries the old geometry. Only the
++    # generated host reference, whose seed is exactly 1, uses today's DTS.
++    allowed = (historical, current) if previous['unique-chip-id'] == struct.pack('<Q', 1) else (historical,)
++    assert memory_geometry(previous) in allowed
++    assert memory_geometry(chosen) == (historical if retained else current)
+     # Neither the old iPad instruction patches nor its root-volume selection
+     # and sidecar pointers may leak into this initial iPhone kernel handoff.
+     assert 'text-fixups' not in chosen
+@@ -68,9 +78,9 @@ def validate(blob, reference, root_uuid=None, addon=False):
+                 path.startswith(root + '/arm-io') or path == root + '/psci']
+     for path in hardware: assert new[path] == old[path], path
+     assert new[root + '/defaults'] == old[root + '/defaults']
+-    return dict(result='passed', hardware_nodes_matched=len(hardware), cpu_nodes=8,
+-                boot_cpu_limit=1, random_seed_bytes=256, identity='iPhone12,1/N104AP/0x8030',
+-                platform_seed_preserved=True, owned_memory_bytes=0x80000000,
++    return dict(result='passed', hardware_nodes_matched=len(hardware), cpu_nodes=sum(path.startswith(root + '/cpus/') for path in hardware),
++                boot_cpu_limit=1 if retained else 2, random_seed_bytes=256, identity='iPhone12,1/N104AP/0x8030',
++                platform_seed_preserved=True, owned_memory_bytes=memory_geometry(chosen)[2],
+                 apple_ctrr_declared_enabled=False,
+                 old_ipad_text_fixups_absent=True, root_selection_absent=root_uuid is None,
+                 sidecar_pointers_absent=root_uuid is None, sidecar_pointers_zero=True,
+diff --git a/device/myron27/prepare_firmware_source.py b/device/myron27/prepare_firmware_source.py
+index 906aa7e..ab484d0 100644
+--- a/device/myron27/prepare_firmware_source.py
++++ b/device/myron27/prepare_firmware_source.py
+@@ -6,7 +6,7 @@ import json
+ from pathlib import Path, PurePosixPath
+ import subprocess
+ 
+-SOURCE_SHA256 = 'c81874564a4ff9e09ec6144d8603f05bbda37da32ea3ed6fd88a568108897b32'
++SOURCE_SHA256 = '583596faff991558e745ceee8f5f58fd6b1137c860ac6c8f0539043cc4f65cf4'
+ REPOS = (
+     ('', 'Project-Silicium/Mu-Silicium', 'e51cd877e31c8fbb322032dc4cb6715e83d25ad3'),
+     ('Mu_Basecore', 'microsoft/mu_basecore', 'cfb93724a06ff86ff5ba971413368a7809ee42a5'),
+diff --git a/device/myron27/prepare_loader.py b/device/myron27/prepare_loader.py
+index 1fc10b5..5b61573 100644
+--- a/device/myron27/prepare_loader.py
++++ b/device/myron27/prepare_loader.py
+@@ -44,10 +44,10 @@ def patch_driver(text):
+     text = replace_once(text, '  UINT32                          Version;\n  UINTN                           Attempt;',
+                         '  UINT64                          Capsule;')
+     text = replace_once(text, '  Root = NULL;\n',
+-        '  if (!MyronSingleCpu (CommandLine) ||\n'
++        '  if (!MyronCpuProfile (CommandLine) ||\n'
+         '      !MyronPacFeatures (READ_SYSREG (id_aa64isar1_el1), READ_SYSREG (id_aa64isar2_el1)) ||\n'
+         '      (((READ_SYSREG (id_aa64mmfr0_el1) >> 28) & 15) > 1)) {\n'
+-        '    Print (L"MYRON27: require cpus=1, address/generic PAC and 4KiB translation; firmware retained\\n");\n'
++        '    Print (L"MYRON27: require a supported CPU profile, address/generic PAC and 4KiB translation; firmware retained\\n");\n'
+         '    return EFI_UNSUPPORTED;\n'
+         '  }\n  Root = NULL;\n')
+     text = replace_once(text,
+@@ -123,7 +123,7 @@ def prepare(repo, out):
+                   driver_staged_sha256=hashlib.sha256(patched.encode()).hexdigest(),
+                   stream_source_sha256=hashlib.sha256((loader / 'KernelStream.h').read_bytes()).hexdigest(),
+                   handoff_source_sha256={n: hashlib.sha256((loader / n).read_bytes()).hexdigest() for n in headers[1:]},
+-                  owned_memory_bytes=0x80000000, boot_cpu_only=True,
++                  owned_memory_bytes=0x100000000, boot_cpu_only=False, max_boot_cpus=2,
+                   stream_wired_into_boot=True, firmware_built=False,
+                   phone_tested=False, desktop_reached=False)
+     (out / 'myron27-loader-stage.json').write_text(json.dumps(report, indent=2) + '\n')
+diff --git a/device/myron27/tests/loader_boot_host.c b/device/myron27/tests/loader_boot_host.c
+index ba93909..8eddfc3 100644
+--- a/device/myron27/tests/loader_boot_host.c
++++ b/device/myron27/tests/loader_boot_host.c
+@@ -87,7 +87,7 @@ VOID EFIAPI DarwinEnter(UINT64 args,UINT64 entry,UINT64 memory,UINT64 size,UINT6
+  (void)video;(void)video_bytes;assert(!opens&&exits&&memory==owned&&size==MYRON_OWNED_MEMORY_SIZE);
+  assert(entry==memory+expected_kernel.Entry-expected_kernel.Base);
+  DARWIN_BOOT_ARGS *a=(VOID*)(UINTN)args;assert(a->VirtualBase==expected_kernel.Base&&a->PhysicalBase==memory);
+- assert(a->MemorySize==size&&a->Revision==2&&a->Version==2);
++ assert(a->MemorySize==size&&a->MemorySizeActual==size&&a->Revision==2&&a->Version==2);
+  const char *command=getenv("MYRON_TEST_BOOT_ARGS");
+  assert(command&&!strcmp(a->CommandLine,command));
+  assert(a->DeviceTreeLength==expected_tree_size&&a->DeviceTree>=a->VirtualBase);
+diff --git a/device/myron27/tests/replay_kernel_qemu.py b/device/myron27/tests/replay_kernel_qemu.py
+index b60013f..ae236c5 100644
+--- a/device/myron27/tests/replay_kernel_qemu.py
++++ b/device/myron27/tests/replay_kernel_qemu.py
+@@ -107,7 +107,12 @@ def main():
+     byname = {n: v for v, names in symbols.items() for n in names}
+     h = json.loads((a.capture/'handoff.json').read_text())
+     original = (a.capture/'loaded.bin').read_bytes(); data = bytearray(original)
+-    assert len(data) == h['bytes'] < 0x80000000-0x10000
++    assert len(data) == h['bytes']
++    args_offset = h['args'] - h['base']
++    owned_bytes = struct.unpack_from('<Q', data, args_offset + 24)[0]
++    assert owned_bytes in (0x80000000, 0x100000000) and h['bytes'] < owned_bytes - 0x10000
++    # QEMU virt starts RAM at 1 GiB. Round the required end upwards in GiB.
++    replay_gib = (h['base'] + owned_bytes - 0x40000000 + (1 << 30) - 1) >> 30
+     for s in im.segments:
+         at = s['va']-im.base
+         assert data[at:at+s['filesize']] == im.data[s['fileoff']:s['fileoff']+s['filesize']]
+@@ -118,6 +123,8 @@ def main():
+         cmd = a.command.encode('ascii'); assert len(cmd)<1024 and b'\0' not in cmd
+         data[arg+108:arg+1132] = cmd+bytes(1024-len(cmd)); overrides.append('boot arguments overridden')
+     command = data[arg+108:arg+1132].split(b'\0')[0].decode('ascii')
++    if 'cpus=1' not in command.split():
++        p.error('This QEMU replay models one CPU. Supply an explicit --command with cpus=1 for a single-CPU replay.')
+     if a.virtual_gic:
+         tree, size = struct.unpack_from('<QI', data, arg+96); offset = tree-im.base
+         blob = bytes(data[offset:offset+size]); nodes = parse(blob)
+@@ -143,12 +150,12 @@ def main():
+         lo,hi=syms['MyronHandoffStart'],syms['MyronHandoffEnd']
+         capsule=next(s.data()[lo-s['p_vaddr']:hi-s['p_vaddr']] for s in elf.iter_segments() if s['p_vaddr']<=lo<hi<=s['p_vaddr']+s['p_filesz'])
+     assert len(capsule)==8192
+-    (a.out/'capsule.bin').write_bytes(capsule);cap=h['base']+0x80000000-0x10000
+-    (a.out/'start.S').write_text(f'.text\n.global _start\n_start:\n ldr x0, ={h["args"]}\n ldr x1, ={h["entry"]}\n ldr x2, ={h["base"]}\n mov x3, #0x80000000\n ldr x4, =0xfc800000\n ldr x5, =0xbf0400\n ldr x9, ={cap}\n br x9\n')
++    (a.out/'capsule.bin').write_bytes(capsule);cap=h['base']+owned_bytes-0x10000
++    (a.out/'start.S').write_text(f'.text\n.global _start\n_start:\n ldr x0, ={h["args"]}\n ldr x1, ={h["entry"]}\n ldr x2, ={h["base"]}\n mov x3, #{owned_bytes:#x}\n ldr x4, =0xfc800000\n ldr x5, =0xbf0400\n ldr x9, ={cap}\n br x9\n')
+     (a.out/'link.ld').write_text('ENTRY(_start)\nSECTIONS { . = 0x40080000; .text : { *(.text) } }\n')
+     subprocess.run([str(a.clang),'--target=aarch64-none-elf','-nostdlib','-fuse-ld=lld','-Wl,-T,'+str(a.out/'link.ld'),str(a.out/'start.S'),'-o',str(a.out/'start.elf')],check=True)
+     ram=a.out/'ram.bin'
+-    q=[str(a.qemu),'-M','virt,gic-version=3,memory-backend=ram0','-cpu',f'max,cntfrq={a.counter_frequency}','-m','38G','-object',f'memory-backend-file,id=ram0,size=38G,mem-path={ram},share=on,prealloc=off','-icount','shift=0,align=off,sleep=off','-nodefaults','-nographic','-monitor','none','-serial','none','-kernel',str(a.out/'start.elf'),'-qmp','stdio','-S','-d','guest_errors,unimp','-D',str(a.out/'guest.log')]
++    q=[str(a.qemu),'-M','virt,gic-version=3,memory-backend=ram0','-cpu',f'max,cntfrq={a.counter_frequency}','-m',f'{replay_gib}G','-object',f'memory-backend-file,id=ram0,size={replay_gib}G,mem-path={ram},share=on,prealloc=off','-icount','shift=0,align=off,sleep=off','-nodefaults','-nographic','-monitor','none','-serial','none','-kernel',str(a.out/'start.elf'),'-qmp','stdio','-S','-d','guest_errors,unimp','-D',str(a.out/'guest.log')]
+     if a.inspect_timers:
+         for suffix in ('.in', '.out'): os.mkfifo(str(a.out/'gdb')+suffix, 0o600)
+         q += ['-chardev',f'pipe,path={a.out}/gdb,id=regs','-gdb','chardev:regs']
+@@ -163,7 +170,7 @@ def main():
+     def inspect(regs):
+         with ram.open('rb') as f:
+             def pa(v,n):
+-                assert 0x40000000<=v<0x40000000+38*1024**3
++                assert 0x40000000<=v<0x40000000+replay_gib*1024**3
+                 f.seek(v-0x40000000);return f.read(n)
+             def linear(v,n):return pa(v-im.base+h['base'],n)
+             def value(name,n=8):return int.from_bytes(linear(byname[name],n),'little')
+diff --git a/device/myron27/tests/test_boot_assets.py b/device/myron27/tests/test_boot_assets.py
+index c76f7fe..0c989c4 100644
+--- a/device/myron27/tests/test_boot_assets.py
++++ b/device/myron27/tests/test_boot_assets.py
+@@ -53,7 +53,7 @@ def node(name,props=(),children=()):
+ def adt(root_mode=False, ephemeral=None):
+     chosen=[('chip-id',struct.pack('<I',0x8030)),('unique-chip-id',struct.pack('<Q',7)),
+             ('random-seed',b'x'*256),('kernel-ctrr-to-be-enabled',bytes(4))]
+-    chosen += [(k,struct.pack('<Q',v)) for k,v in [('dram-base',0x8c0000000),('dram-size',0x82000000),('darwinboot-memory-size',0x80000000)]]
++    chosen += [(k,struct.pack('<Q',v)) for k,v in [('dram-base',0x8c0000000),('dram-size',0x102000000 if root_mode else 0x82000000),('darwinboot-memory-size',0x100000000 if root_mode else 0x80000000)]]
+     maps=[]
+     if root_mode:
+         chosen += [('root-matching',('<dict><key>IOProviderClass</key><string>IOMedia</string><key>IOPropertyMatch</key><dict><key>UUID</key><string>'+OS+'</string></dict></dict>\0').encode())]
+@@ -189,14 +189,15 @@ int main(int argc,char **argv){assert(argc==2);static uint8_t raw[16777216];FILE
+             bundle.write_bytes(actual);subprocess.run([str(exe),str(bundle)],check=True)
+ 
+     def test_fat_and_owned_memory_budgets(self):
+-        self.assertLess(assets.capacity(self.kernel,8192,1024)['loader_used_upper_bound'],0x80000000)
+-        with self.assertRaisesRegex(ValueError,'FAT'):assets.capacity(self.kernel,88*1024*1024,1024)
+         kernel(self.kernel,span=0x80000000)
++        self.assertLess(assets.capacity(self.kernel,8192,1024)['loader_used_upper_bound'],0x100000000)
++        with self.assertRaisesRegex(ValueError,'FAT'):assets.capacity(self.kernel,88*1024*1024,1024)
++        kernel(self.kernel,span=0x100000000)
+         with self.assertRaisesRegex(ValueError,'memory'):assets.capacity(self.kernel,8192,1024)
+ 
+     def test_root_adt_stale_or_extra_ranges_refused(self):
+         reference=adt();root=adt(True)
+-        validate(reference,reference);validate(root,reference,OS)
++        validate(reference,reference,retained=True);validate(root,reference,OS)
+         with self.assertRaises(AssertionError):validate(root,reference)
+         with self.assertRaises(AssertionError):validate(root,reference,SYSTEM)
+         marker=b'PackedRAMDisk'.ljust(32,b'\0');at=root.index(marker)+36
+diff --git a/device/myron27/tests/test_handoff_qemu.py b/device/myron27/tests/test_handoff_qemu.py
+index 856c8ab..eeef688 100644
+--- a/device/myron27/tests/test_handoff_qemu.py
++++ b/device/myron27/tests/test_handoff_qemu.py
+@@ -62,6 +62,6 @@ report=dict(result='passed',cases=results,capsule_bytes=8192,source_sha256=hashl
+             emulator=subprocess.check_output([str(a.qemu.resolve()),'--version'],text=True).splitlines()[0],
+             pac_instructions_emulated_by_qemu=True,instruction_hooks_used=False,el1_and_el0_executed=True,
+             synthetic_entry_only=True,entry_arguments_preserved=True,
+-            success_framebuffer_preserved=True,test_window_bytes=0x200000,actual_device_window_bytes=0x80000000,
++            success_framebuffer_preserved=True,test_window_bytes=0x200000,configured_device_window_bytes=0x100000000,
+             real_hypervisor_access_qualified=False,phone_tested=False)
+ (a.out/'handoff-qemu.json').write_text(json.dumps(report,indent=2)+'\n');print(json.dumps(report,indent=2))
+diff --git a/device/myron27/tests/test_loader_boot.py b/device/myron27/tests/test_loader_boot.py
+index 9c39068..4491ec2 100644
+--- a/device/myron27/tests/test_loader_boot.py
++++ b/device/myron27/tests/test_loader_boot.py
+@@ -29,7 +29,7 @@ p.add_argument('--ramdisk', type=Path)
+ p.add_argument('--trust-cache', type=Path)
+ p.add_argument('--gpu-addon',type=Path)
+ p.add_argument('--capture', type=Path)
+-p.add_argument('--boot-args', default='-v serial=3 cpus=1')
++p.add_argument('--boot-args', default='-v serial=3 cpus=2 sheng-smp=1 armcpu-self-ipi=1')
+ p.add_argument('--relocate-host-window', action='store_true', help='Exercise host-selected VA mode (automatic on Darwin)')
+ a = p.parse_args()
+ host_only=a.compile_only or a.memory_preflight
+@@ -76,7 +76,7 @@ def memory_contract(output):
+     matches=re.findall(r'^host-window base=([0-9a-f]+) size=([0-9a-f]+) production-base=([0-9a-f]+) relocated=([01])$',output,re.M)
+     assert len(matches)==1
+     base,size,production,relocated=(int(value,16) for value in matches[0])
+-    assert base>0 and base%(2*1024*1024)==0 and size==0x82000000 and production==0x8c0000000
++    assert base>0 and base%(2*1024*1024)==0 and size==0x102000000 and production==0x8c0000000
+     assert bool(relocated)==(base!=production)
+     return dict(host_window_base=hex(base),production_window_base=hex(production),
+                 window_bytes=size,host_window_relocated=bool(relocated),
+@@ -126,7 +126,7 @@ report = dict(result='passed', entire_staged_boot_executed=True,
+               uefi_mocked=True, adt='supplied device ADT' if a.adt else 'synthetic empty test fixture; not a device ADT',
+               adt_sha256=hashlib.sha256(a.adt.read_bytes()).hexdigest() if a.adt else None,
+               adt_bytes_checked_at_handoff=True,
+-              hardware_registers_mocked=True, capsule_execution_mocked=True, owned_memory_bytes=0x80000000, arm_execution_emulated=False,
++              hardware_registers_mocked=True, capsule_execution_mocked=True, owned_memory_bytes=0x100000000, arm_execution_emulated=False,
+               phone_tested=False, desktop_reached=False, sanitizer='undefined',
+               scenario_count=len(re.findall(r'^scenario=', r.stdout, re.M)),
+               root_sidecars_checked=bool(a.ramdisk),gpu_addon_sha256=hashlib.sha256(a.gpu_addon.read_bytes()).hexdigest() if a.gpu_addon else None,
+diff --git a/device/sm8850/drivers/NativeUfs/MyronBootLog.h b/device/sm8850/drivers/NativeUfs/MyronBootLog.h
+index 568faa8..1589afa 100644
+--- a/device/sm8850/drivers/NativeUfs/MyronBootLog.h
++++ b/device/sm8850/drivers/NativeUfs/MyronBootLog.h
+@@ -6,6 +6,7 @@
+ extern "C" struct msgbuf *msgbufp;
+ extern "C" size_t myron_boot_log_snapshot(char *,size_t);
+ #if MYRON_ROOT_POLICY
++extern "C" size_t myron_compute_snapshot(char *,size_t);
+ extern "C" size_t myron_display_snapshot(char *,size_t);
+ extern "C" size_t myron_touch_snapshot(char *,size_t);
+ extern "C" size_t myron_staged_apps_snapshot(char *,size_t);
+@@ -97,6 +98,7 @@ static void myronLogWorker(void *,wait_result_t) {
+       (unsigned long long)h.boot_id,h.rounds+1,h.uptime_s);
+   if(prefix<0 || prefix>=MyLogBlock) {myron_log_state=3;break;}
+ #if MYRON_ROOT_POLICY
++  prefix += (int)myron_compute_snapshot((char *)slot + prefix, 256);
+   // Passive cached UFS diagnostics; no new transport access.
+   native_ufs_progress_text((char *)slot+prefix,2500);
+   prefix+=(int)strlen((char *)slot+prefix);

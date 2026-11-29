@@ -20,7 +20,11 @@ def fixture(source,abi):
     # Run the actual kick entry gates, stopping before any IOSurface mapping.
     kick=method(source,'void kickOnce()')
     kick=kick[:kick.index('        const OriginalLegacySwapRequest *request=')]+'        ++passedKick;\n    }'
-    formats=source[source.index('static inline bool nativeBgra('):source.index('// One byte per positive half')]
+    # Extract the actual format predicates by signature. The half-float lookup
+    # table's comment/size is unrelated to the lifecycle contract.
+    formats='\n'.join(method(source,s) for s in (
+        'static inline bool nativeBgra(', 'static inline bool nativeHalf(',
+        'static inline bool nativeScanoutFormat('))
     request=abi['request']
     constants='\n'.join('static constexpr unsigned '+name+'='+str(request[key])+';' for name,key in (
         ('kRequestRect0','rect0'),('kRequestRect1','rect1'),('kRequestMasks','masks'),
@@ -47,7 +51,8 @@ static bool PE_parse_boot_argn(const char*n,unsigned*out,size_t){
  else if(!strcmp(n,"offline-legacy-phase"))*out=phase;
  else if(!strcmp(n,"offline-legacy-validate"))*out=validate;
  else if(!strcmp(n,"offline-legacy-transfer"))*out=transfer;
- else assert(false);return true;
+ else {assert(false);}
+ return true;
 }
 static uint64_t ringStorage[1][2];
 static volatile uint64_t (*native_legacy_ring)[2]=ringStorage;

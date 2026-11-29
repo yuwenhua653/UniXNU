@@ -93,7 +93,9 @@ jobs:
           python3 tests/test_myron_gpu_preflight.py --device "$RUNNER_TEMP/myron-iphone27/device/myron27" -v
           python3 tests/test_myron_gpu_firmware.py -v
       - name: Check firmware RAM boundaries and CPU registration callbacks
-        run: python3 tests/test_myron_compute_profile.py --device "$RUNNER_TEMP/myron-iphone27/device/myron27" --cxx clang++
+        run: |
+          python3 tests/test_myron_compute_profile.py --device "$RUNNER_TEMP/myron-iphone27/device/myron27" \
+            --xnu "$RUNNER_TEMP/myron-iphone27/references/xnu" --upstream "$RUNNER_TEMP/myron-iphone27/upstream" --cxx clang++
       - name: Check Data persistence and physical power key boundaries
         run: |
           git init "$RUNNER_TEMP/ramblock-runtime"

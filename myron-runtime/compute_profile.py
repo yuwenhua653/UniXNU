@@ -2,6 +2,7 @@
 import hashlib
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 
@@ -39,4 +40,9 @@ def apply(root):
                    cwd=root, check=True)
     subprocess.run(['patch', '-s', '-F', '0', '-p1', '-i', str(HERE / 'myron-boot-stall.patch')],
                    cwd=root, check=True)
+    kernel_patches = root / 'device/myron27/patches/xnu'
+    cpu_patch = HERE / 'myron-cpu-boot-stage.patch'
+    shutil.copyfile(cpu_patch, kernel_patches / cpu_patch.name)
+    with (kernel_patches / 'series').open('a') as series:
+        series.write(cpu_patch.name + '\n')
     path.write_bytes(new_snapshot)

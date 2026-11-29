@@ -41,9 +41,13 @@ def check_gic(cpu, work, cxx):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--device', type=Path, required=True)
+    parser.add_argument('--xnu', type=Path, help='Pinned XNU checkout for the RELEASE/device link check')
+    parser.add_argument('--upstream', type=Path, help='Pinned UniXNU checkout for the same check')
     parser.add_argument('--cc', default='clang')
     parser.add_argument('--cxx', default='clang++')
     args = parser.parse_args()
+    if bool(args.xnu) != bool(args.upstream):
+        parser.error('--xnu and --upstream must be supplied together')
     device = args.device.resolve()
     sys.path.insert(0, str(device))
     from prepare_firmware_source import snapshot
@@ -65,16 +69,40 @@ def main():
         (work / 'actual.inc').write_text('\n'.join([
             function(cpu, 'bool ArmCpu::finishSecondary ('),
             function(cpu, 'void ArmCpu::registerSecondaryThread ('),
+            function(cpu, 'kern_return_t ArmCpu::startCPU ('),
         ]))
         exe = work / 'compute-test'
         memory_object = work / 'memory.o'
         subprocess.run([args.cc, '-std=c11', '-Wall', '-Wextra', '-Werror', '-I', str(work),
                         '-c', str(Path(__file__).with_name('myron_compute_memory_host.c')),
                         '-o', str(memory_object)], check=True)
-        subprocess.run([args.cxx, '-std=c++17', '-Wall', '-Wextra', '-Werror',
-                        '-I', str(work), str(Path(__file__).with_name('myron_compute_host.cpp')),
-                        str(memory_object), '-o', str(exe)], check=True)
-        subprocess.run([str(exe)], check=True)
+        host = [args.cxx, '-std=c++17', '-Wall', '-Wextra', '-Werror', '-I', str(work),
+                str(Path(__file__).with_name('myron_compute_host.cpp'))]
+        if not args.xnu:
+            subprocess.run([*host, str(memory_object), '-o', str(exe)], check=True)
+            subprocess.run([str(exe)], check=True)
+            return
+
+        from test_myron_user_va_geometry import apply_selected
+        startup = 'osfmk/kern/startup.c'
+        header = 'osfmk/kern/boot_progress.h'
+        applied = apply_selected(args, work, (startup, header))
+        assert 'myron-cpu-boot-stage.patch' in applied
+        source = function((work / startup).read_text(), '__attribute__((used)) void\nmyron_cpu_boot_stage(')
+        bridge = work / 'cpu-stage.c'
+        bridge.write_text('#include <kern/boot_progress.h>\n' + source + '\n')
+        for recorder in (False, True):
+            obj = work / 'cpu-stage.o'
+            driver = work / 'cpu.o'
+            lto = [] if recorder else ['-flto']
+            flags = ['-DMYRON_EARLY_PROGRESS=1'] if recorder else []
+            subprocess.run([args.cc, '-std=c11', '-Wall', '-Wextra', '-Werror', '-DXNU_BOOT_PROGRESS=0',
+                            *flags, *lto, '-I', str(work / 'osfmk'), '-c', str(bridge), '-o', str(obj)], check=True)
+            test_flags = ['-DMYRON_TEST_RECORDER'] if recorder else []
+            subprocess.run([*host, '-DMYRON_TEST_STAGE_LINK', *test_flags, '-c', '-o', str(driver)], check=True)
+            subprocess.run([args.cxx, *lto, str(driver), str(memory_object), str(obj), '-o', str(exe)], check=True)
+            subprocess.run([str(exe)], check=True)
+        print('PASS reference links without recorder; device records CPU registration, PSCI and scheduler stages')
 
 
 if __name__ == '__main__':

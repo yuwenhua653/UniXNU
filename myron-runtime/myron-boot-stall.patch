@@ -48,7 +48,7 @@ index e35d2a4..fa346da 100644
  extern "C" void rtclock_intr (unsigned int);
  // Kernel-internal entries used for secondary CPU startup (Darwin 23 osfmk).
  extern "C" vm_offset_t ml_static_vtop (vm_offset_t);
-+extern "C" void boot_progress_stage (const char *);
++extern "C" void myron_cpu_boot_stage (const char *);
  extern "C" char LowResetVectorBase[], LowResetVectorEnd[], ResetHandlerData[], const_boot_args[];
  // XNU 12377 boots a CPU inside ml_processor_register().
  extern "C" uint64_t ml_get_booter_memory_size (void);
@@ -105,7 +105,7 @@ index e35d2a4..fa346da 100644
  void ArmCpu::registerSecondaryThread (void *argument, wait_result_t)
  {
    ArmCpu *cpu = static_cast<ArmCpu *>(argument);
-+  boot_progress_stage ("CPU1: registering with XNU");
++  myron_cpu_boot_stage ("CPU1: registering with XNU");
    if (cpu->finishSecondary () && armcpu_smp_psci_rc[cpu->logicalId] == 0) {
      // The boot CPU registered before drainPending. In XNU 12377 the last
      // registration has already issued processor_boot. The scheduler waits
@@ -113,9 +113,9 @@ index e35d2a4..fa346da 100644
      static unsigned registeredSecondaries = 0;
      if (__atomic_add_fetch (&registeredSecondaries, 1U, __ATOMIC_ACQ_REL) + 1 ==
          ml_get_topology_info ()->num_cpus) {
-+      boot_progress_stage ("CPU1: waiting for scheduler startup");
++      myron_cpu_boot_stage ("CPU1: waiting for scheduler startup");
        ml_cpu_init_completed ();
-+      boot_progress_stage ("CPU1: scheduler startup completed");
++      myron_cpu_boot_stage ("CPU1: scheduler startup completed");
      }
    }
    thread_terminate (current_thread ());
@@ -137,10 +137,10 @@ index e35d2a4..fa346da 100644
    cleanToMemory (ResetHandlerData, 0x1000);
    cleanToMemory (const_boot_args, 0x1000);
    armcpu_smp_step[logicalId] = 4;
-+  boot_progress_stage ("CPU1: PSCI CPU_ON");
++  myron_cpu_boot_stage ("CPU1: PSCI CPU_ON");
    int64_t result = psciCall (hvc, 0xc4000003ULL, affinity & 0xff00ffffffULL, entry, 0);
    armcpu_smp_psci_rc[logicalId] = static_cast<int32_t> (result);
-+  boot_progress_stage (result == 0 ? "CPU1: PSCI accepted" : "CPU1: PSCI refused");
++  myron_cpu_boot_stage (result == 0 ? "CPU1: PSCI accepted" : "CPU1: PSCI refused");
    return result == 0 ? KERN_SUCCESS : KERN_FAILURE;
  }
  

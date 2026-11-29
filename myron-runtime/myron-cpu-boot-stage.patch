@@ -1,0 +1,29 @@
+diff --git a/osfmk/kern/boot_progress.h b/osfmk/kern/boot_progress.h
+--- a/osfmk/kern/boot_progress.h
++++ b/osfmk/kern/boot_progress.h
+@@ -3,6 +3,7 @@
+ #ifndef XNU_BOOT_PROGRESS_H
+ #define XNU_BOOT_PROGRESS_H
+ #include <stdint.h>
++void myron_cpu_boot_stage(const char *message);
+ #if defined(MYRON_EARLY_PROGRESS)
+ void myron_buffer_event(unsigned, uint64_t, uint64_t, unsigned, unsigned, unsigned, uint64_t);
+ void myron_mount_event(unsigned, const char *, const char *, uint64_t, uint64_t);
+diff --git a/osfmk/kern/startup.c b/osfmk/kern/startup.c
+--- a/osfmk/kern/startup.c
++++ b/osfmk/kern/startup.c
+@@ -220,6 +220,14 @@
+ /* Indicates a server boot when set */
+ TUNABLE(int, serverperfmode, "serverperfmode", 0);
+ 
++/* ArmCpu is shared by the device and the recorder-free RELEASE reference. */
++__attribute__((used)) void
++myron_cpu_boot_stage(const char *message)
++{
++	(void)message;
++	boot_progress_stage(message);
++}
++
+ static inline void
+ kernel_bootstrap_log(const char *message)
+ {

@@ -45,11 +45,11 @@ def declaration(source, prefix):
     return source[start:end] + '\n'
 
 
-def apply_selected(args, work):
+def apply_selected(args, work, subjects=SUBJECTS):
     roots = dict(device=args.device.resolve(),
                  arch=args.upstream.resolve() / 'profiles/arch/arm64e',
                  os=args.device.resolve() / 'upstream-overlay/profiles/os/ios-27.0.1-24A446-iphone12-1')
-    for name in SUBJECTS:
+    for name in subjects:
         dest = work / name
         dest.parent.mkdir(parents=True, exist_ok=True)
         if (args.xnu / name).is_file():
@@ -64,11 +64,10 @@ def apply_selected(args, work):
             prefix, sep, tail = line.partition(':')
             patch = (roots[prefix] / tail if sep else series.parent / line).resolve()
             source = patch.read_text()
-            if any('--- a/' + n in source or '+++ b/' + n in source for n in SUBJECTS):
-                subprocess.run(['git', 'apply', *['--include=' + n for n in SUBJECTS],
+            if any('--- a/' + n in source or '+++ b/' + n in source for n in subjects):
+                subprocess.run(['git', 'apply', *['--include=' + n for n in subjects],
                                 str(patch)], cwd=work, check=True)
                 applied.append(patch.name)
-    assert applied.count('myron-user-pac-va43.patch') == 1, applied
     return applied
 
 
@@ -223,6 +222,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='myron-va43-') as temp:
         work = Path(temp)
         applied = apply_selected(args, work)
+        assert applied.count('myron-user-pac-va43.patch') == 1, applied
         common = [args.cc, '-std=c11', '-Wall', '-Wextra', '-Werror',
                   '-DKERNEL_PRIVATE=1', '-D__arm64__=1', '-D__arm64e__=1',
                   '-DARM64_BOARD_CONFIG_BCM2837=1', '-DXNU_NATIVE_PAN=1',

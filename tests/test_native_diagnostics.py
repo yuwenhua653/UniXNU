@@ -24,21 +24,27 @@ class DiagnosticsTests(unittest.TestCase):
             selected = ['desktop/ufs-root-prelink.log', 'desktop/ufs-root-prelink-command.json',
                         'desktop/ufs-root-prelink.json', 'desktop/ufs/root/kernel/kernel.macho',
                         'out/myron/build/fileset-reference/mach.release.noctf',
-                        'desktop/ufs/root/display/display-abi.json']
+                        'desktop/ufs/root/display/display-abi.json',
+                        'out/myron/tree/build/xnu/fileset-reference/lto-9493d84ef73a1e13/lto-build.log']
             rejected = ['desktop/prelinked-ufs-root/kernel.macho', 'desktop/ipsw/kernelcache.decompressed',
                         'private-userland/desktop/ufs-root-prelink.log',
                         'references/fileset-reference/mach.release.noctf',
                         'qualification/root-media/desktop/ufs-root-prelink.log',
-                        'device-package/root-container.raw', 'desktop/secret.bin']
+                        'device-package/root-container.raw', 'desktop/secret.bin',
+                        'out/myron/tree/build/xnu/fileset-reference/source/lto-build.log',
+                        'private-userland/tree/build/xnu/fileset-reference/lto-9493d84ef73a1e13/lto-build.log']
             for name in selected + rejected:
                 path = root/name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(b'fixture')
+            tail = b'z' * (collector.LINK_LOG_TAIL - 21) + b'Undefined symbols: X\n'
+            (root/selected[-1]).write_bytes(b'prefix-not-collected' + tail)
             output = temp/'checks'
             result = collector.collect(temp,output)
             self.assertEqual(result['errors'],[])
             prefix = 'myron-private-native/myron-iphone27/'
             self.assertEqual(set(result['files']),{prefix+name for name in selected})
+            self.assertEqual((output/prefix/selected[-1]).read_bytes(), tail)
             self.assertEqual(set(result['source_built_replay_inputs']),
                              {prefix+selected[3],prefix+selected[4]})
             for row in result['source_built_replay_inputs'].values():

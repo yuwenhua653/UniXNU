@@ -13,7 +13,8 @@ PUBLISHER_FILES = ('MemoryWindow.h', 'BootMemory.c', 'MyronBootManagerLib.c')
 
 
 def apply(root):
-    path = root / 'device/myron27/fixtures/firmware-source.json'
+    device = root / 'device/myron27'
+    path = device / 'fixtures/firmware-source.json'
     raw = path.read_bytes()
     if hashlib.sha256(raw).hexdigest() != BASE_SNAPSHOT:
         raise ValueError('Unrecognized myron Mu source snapshot')
@@ -40,7 +41,9 @@ def apply(root):
                    cwd=root, check=True)
     subprocess.run(['patch', '-s', '-F', '0', '-p1', '-i', str(HERE / 'myron-boot-stall.patch')],
                    cwd=root, check=True)
-    kernel_patches = root / 'device/myron27/patches/xnu'
+    # The userland pass reconstructs sources in the same native build directory.
+    shutil.copyfile(HERE / 'myron_cpu_menu.py', device / 'myron_cpu_menu.py')
+    kernel_patches = device / 'patches/xnu'
     cpu_patch = HERE / 'myron-cpu-boot-stage.patch'
     shutil.copyfile(cpu_patch, kernel_patches / cpu_patch.name)
     with (kernel_patches / 'series').open('a') as series:

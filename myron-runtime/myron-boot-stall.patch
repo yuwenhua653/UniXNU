@@ -10,15 +10,13 @@ index 6706ecc..a1bc67d 100644
      line = check_args(arguments + assets['required_boot_arguments'])
  old = parse(reference)
  seed = struct.unpack('<Q', old['/device-tree/chosen']['unique-chip-id'])[0]
-@@ -103,9 +104,11 @@ if assets:
+@@ -103,9 +104,8 @@ if assets:
      text=text.replace('path = "Payloads/kernel.macho"\n',
                        'path = "Payloads/kernel.macho"\ninitrd = "Payloads/scratch-data.img"\n')
      if a.dyld_startup_probe:
 -        text=text.replace('timeout = -1','timeout = 0')
-+        text=text.replace('timeout = -1','timeout = 5')
-         text=text.replace('myron27-kernel','myron27-startup-probe').replace('MYRON iOS 27 root integration - unverified',
+-        text=text.replace('myron27-kernel','myron27-startup-probe').replace('MYRON iOS 27 root integration - unverified',
 -                           'MYRON iOS 27 continuous boot - EXPERIMENTAL')
-+                           'iOS 27 - 4 GiB / 2 CPUs - EXPERIMENTAL')
 +        from myron_cpu_menu import add_control
 +        text = add_control(text)
      config_path.write_text(text)
@@ -166,50 +164,6 @@ index 3f2161e..52171a4 100644
    *Capsule = Target;
    DEBUG ((DEBUG_ERROR, "MYRON27: capsule=%lx bytes=%u identity-pages=verified watchdog=disabled\n", *Capsule, (UINT32)Length));
    return EFI_SUCCESS;
-diff --git a/device/myron27/myron_cpu_menu.py b/device/myron27/myron_cpu_menu.py
-new file mode 100644
-index 0000000..27bbe04
---- /dev/null
-+++ b/device/myron27/myron_cpu_menu.py
-@@ -0,0 +1,38 @@
-+"""Build and verify the two phone boot entries against the same payload."""
-+import json
-+import tomllib
-+
-+DUAL_ARGS = ('cpus=2', 'sheng-smp=1', 'armcpu-self-ipi=1')
-+CONTROL_ID = 'myron27-single-cpu'
-+
-+
-+def control_args(line):
-+    args = line.split()
-+    if any(args.count(arg) != 1 for arg in (*DUAL_ARGS, 'myron-boot-trace=1')):
-+        raise ValueError('Incomplete dual-CPU boot arguments')
-+    return ' '.join('cpus=1' if arg == 'cpus=2' else arg for arg in args if arg not in DUAL_ARGS[1:])
-+
-+
-+def verify_cpu_menu(menu):
-+    entries = menu['entry']
-+    if len(entries) != 3 or menu['boot'] != {'timeout': 5, 'rotate': 0, 'default': entries[0]['id']}:
-+        raise ValueError('Expected a five-second menu with a default, a control and tools')
-+    default, control, tools = entries
-+    if default['id'] != 'myron27-startup-probe' or tools.get('action') != 'tools':
-+        raise ValueError('Unexpected menu order')
-+    expected = dict(default, id=CONTROL_ID, title='iOS 27 - 4 GiB / 1 CPU - EXPERIMENTAL', args=control_args(default['args']))
-+    if control != expected or default.get('type') != 'xnu':
-+        raise ValueError('CPU control changed an unrelated boot input')
-+
-+
-+def add_control(text):
-+    menu = tomllib.loads(text)
-+    default, tools = menu['entry']
-+    control = dict(default, id=CONTROL_ID, title='iOS 27 - 4 GiB / 1 CPU - EXPERIMENTAL', args=control_args(default['args']))
-+    marker = '[[entry]]\nid = ' + json.dumps(tools['id'])
-+    if text.count(marker) != 1:
-+        raise ValueError('Cannot locate the tools menu entry')
-+    entry = '[[entry]]\n' + ''.join(f'{key} = {json.dumps(value)}\n' for key, value in control.items())
-+    result = text.replace(marker, entry + marker)
-+    verify_cpu_menu(tomllib.loads(result))
-+    return result
 diff --git a/device/myron27/package/MyronBootProgress.c b/device/myron27/package/MyronBootProgress.c
 index 9b65e07..8b5900a 100644
 --- a/device/myron27/package/MyronBootProgress.c

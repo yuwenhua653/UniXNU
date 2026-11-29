@@ -40,6 +40,7 @@ jobs:
         run: |
           python3 tests/test_continuous_contract.py
           python3 tests/test_native_diagnostics.py
+          python3 tests/test_myron_cpu_menu_staging.py
       - name: Check actual GPU memory allocator under strict C++20
         run: |
           python3 myron-gpu/native/prepare_sources.py --references "$RUNNER_TEMP/gpu-memory-preflight" --fetch
@@ -232,6 +233,7 @@ jobs:
         run: |
           python3 myron27-build.py --source-only
           python3 -m unittest discover -s tests -p test_continuous_contract.py -v
+          python3 tests/test_myron_cpu_menu_staging.py
           python3 tests/test_myron_progress.py --device "$RUNNER_TEMP/myron-iphone27/device/myron27" --cc clang --target-cc clang
           python3 tests/test_myron_ufs_mount.py --device "$RUNNER_TEMP/myron-iphone27/device/myron27" --cxx clang++
           python3 tests/test_myron_bds.py --device "$RUNNER_TEMP/myron-iphone27/device/myron27" --cc clang

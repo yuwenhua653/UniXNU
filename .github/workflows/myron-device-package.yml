@@ -89,9 +89,10 @@ jobs:
           python3 tests/test_myron_boot_assets_environment.py \
             --device "$RUNNER_TEMP/myron-iphone27/device/myron27" \
             --darwinboot "$RUNNER_TEMP/myron-iphone27/upstream/drivers/DarwinBoot"
-      - name: Check GPU provider ordering and unresolved-import rejection
+      - name: Check GPU kernel headers, provider ordering and unresolved imports
         run: |
-          python3 tests/test_myron_gpu_preflight.py --device "$RUNNER_TEMP/myron-iphone27/device/myron27" -v
+          python3 tests/test_myron_gpu_preflight.py --device "$RUNNER_TEMP/myron-iphone27/device/myron27" \
+            --xnu "$RUNNER_TEMP/myron-iphone27/references/xnu" -v
           python3 tests/test_myron_gpu_firmware.py -v
       - name: Check firmware RAM boundaries and CPU registration callbacks
         run: |

@@ -1,7 +1,7 @@
 """Allow a bounded, reclaimable overflow after the early BO pool fills."""
 def patch(text, replace):
     text = replace(text, '#include "NativeAdrenoMemory.h"',
-        '#include "NativeAdrenoMemory.h"\n#include "MyronGpuSharedMemory.h"')
+        '#include "NativeAdrenoMemory.h"\n#include <mach/vm_param.h>\n#include "MyronGpuSharedMemory.h"')
     text = replace(text, 'extern "C" {volatile uint32_t native_adreno_pool_stats[8];}',
         'extern "C" {volatile uint32_t native_adreno_pool_stats[8];\n'
         'volatile uint32_t myron_gpu_overflow_stats[4];} // bytes, peak bytes, grants, refusals')
@@ -10,7 +10,7 @@ def patch(text, replace):
     // it fills. Unlike the pool, overflow pages return to VM on BO release.
     // Charge after descriptor creation and before prepare, so failed cleanup
     // and quarantined DMA memory continue to consume the budget.
-    const uint32_t overflow_limit = myron_gpu_shared_overflow_bytes();
+    const uint32_t overflow_limit = myron_gpu_shared_overflow_bytes(max_mem);
     if(pooled && (bytes>overflow_limit ||
         myron_gpu_overflow_stats[0]>overflow_limit-bytes)) {
         myron_gpu_overflow_stats[3]=myron_gpu_overflow_stats[3]+1;return kIOReturnNoResources;

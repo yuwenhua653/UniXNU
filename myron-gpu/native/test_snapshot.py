@@ -25,7 +25,7 @@ fixture=r'''
 #include "MyronGpuBoard.h"
 #include "MyronGpuRuntime.h"
 #include "MyronGpuSharedMemory.h"
-extern "C" { uint64_t max_mem = UINT64_C(4) << 30; }
+static uint64_t max_mem = UINT64_C(4) << 30;
 extern "C" void myron_gpu_runtime(MyronGpuRuntime *p){
  *p={};p->available=1;p->opens=2;p->calls=30;p->selector=4;p->mailbox=15;p->submitted=19;p->retired=18;
  for(auto &v:p->pool)v=UINT32_MAX;

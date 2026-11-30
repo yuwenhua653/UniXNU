@@ -15,6 +15,9 @@ with tempfile.TemporaryDirectory() as temp:
     for name in ('IOKit/IOTypes.h','IOKit/IOLib.h','IOKit/IOBufferMemoryDescriptor.h','kern/task.h'):
         path=root/'include'/name;path.parent.mkdir(parents=True,exist_ok=True)
         path.write_text('#include "XnuMemoryFixture.h"\n')
+    vm_header=root/'include/mach/vm_param.h'
+    vm_header.parent.mkdir()
+    vm_header.write_text('#pragma once\n#include <stdint.h>\nextern uint64_t max_mem;\n')
     (root/'include/HostTypes.h').write_text('#pragma once\nusing IODirection=unsigned;\nconstexpr unsigned kIOMemoryPersistent=0x10000;\n')
     # Host has no ARM cache barrier; the only substitution is this architecture
     # primitive. Actual allocator, cleanup, counters and budget run unchanged.
@@ -25,7 +28,8 @@ with tempfile.TemporaryDirectory() as temp:
     test=root/'test.cpp'
     test.write_text(baseline+'''
 #include "MyronGpuSharedMemory.h"
-extern "C" { uint64_t max_mem = UINT64_C(2) << 30; }
+#include <mach/vm_param.h>
+uint64_t max_mem = UINT64_C(2) << 30;
 extern "C" volatile uint32_t myron_gpu_overflow_stats[4];
 int main(){
  constexpr size_t half=MYRON_GPU_OVERFLOW_BYTES/2;
@@ -58,9 +62,9 @@ int main(){
  CHECK(myron_gpu_overflow_stats[3]==0 && !myron_gpu_overflow_stats[0]);
  // Exercise the shared cap on the 4 GiB profile using the same allocator.
  max_mem=(UINT64_C(4)<<30)-1;
- CHECK(myron_gpu_shared_overflow_bytes()==MYRON_GPU_OVERFLOW_BYTES);
+ CHECK(myron_gpu_shared_overflow_bytes(max_mem)==MYRON_GPU_OVERFLOW_BYTES);
  ++max_mem;
- CHECK(myron_gpu_shared_overflow_bytes()==2*MYRON_GPU_OVERFLOW_BYTES);
+ CHECK(myron_gpu_shared_overflow_bytes(max_mem)==2*MYRON_GPU_OVERFLOW_BYTES);
  NativeAdrenoMemory group[4];
  for(auto &bo:group)CHECK(bo.allocate(half,40,false,half,true)==0);
  CHECK(myron_gpu_overflow_stats[0]==2*MYRON_GPU_OVERFLOW_BYTES);

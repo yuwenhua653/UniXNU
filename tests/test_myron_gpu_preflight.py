@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Check preflight provider ordering; object fixtures do not claim a native build."""
+"""Check GPU provider ordering and compile the memory-budget query against XNU."""
 import argparse
 import contextlib
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -12,10 +13,13 @@ from unittest import mock
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--device', type=Path, required=True)
+parser.add_argument('--xnu', type=Path, help='Pinned XNU checkout for the arm64e header test')
+parser.add_argument('--cxx', default='clang++')
 args, rest = parser.parse_known_args()
 sys.path[:0] = [str(args.device.resolve()/p) for p in ('', 'gpu', 'display')]
 import root_runtime as runtime
 import gpu_build
+from build_ufs_dormant import macho
 
 
 def info(defined=(), undefined=()):
@@ -24,6 +28,26 @@ def info(defined=(), undefined=()):
 
 
 class GpuPreflight(unittest.TestCase):
+    @unittest.skipUnless(args.xnu, 'requires the pinned XNU headers')
+    def test_memory_budget_uses_xnu_max_mem(self):
+        includes = ['#include <mach/vm_param.h>', '#include "MyronGpuSharedMemory.h"']
+        query = 'extern "C" uint32_t read_limit() { return myron_gpu_shared_overflow_bytes(max_mem); }'
+        roots = [args.xnu.resolve()/r for r in ('osfmk', 'bsd', 'EXTERNAL_HEADERS', 'libkern', 'pexpert')]
+        sdk_flags = []
+        if sys.platform == 'darwin':
+            sdk = subprocess.check_output(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'], text=True).strip()
+            sdk_flags = ['-isysroot', sdk]
+        with tempfile.TemporaryDirectory() as output:
+            obj = Path(output)/'budget.o'
+            for order in (includes, includes[::-1]):
+                with self.subTest(first=order[0]):
+                    subprocess.run([args.cxx, '-target', 'arm64e-apple-ios27.0', *sdk_flags, '-std=c++20',
+                                    '-O2', '-mkernel', '-ffreestanding', '-DKERNEL', '-nostdinc++',
+                                    '-Werror', *(f'-I{root}' for root in roots), '-I', args.device.resolve()/'gpu',
+                                    '-x', 'c++', '-c', '-', '-o', obj], input='\n'.join([*order, query]),
+                                   text=True, check=True)
+                    self.assertEqual(set(macho(obj.read_bytes(), 1)['undefined']), {'_max_mem'})
+
     def run_preflight(self, enabled=True, missing_entry=False, missing_dependency=False, compile_error=False):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

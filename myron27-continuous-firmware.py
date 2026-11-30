@@ -140,6 +140,13 @@ menu=tomllib.loads(read('unixnu.toml').decode());entries=[e for e in menu['entry
 need(len(entries)==1, 'Menu has no unique default')
 args = entries[0]['args'].split()
 cpu_menu = any(entry.get('id') == 'myron27-single-cpu' for entry in menu['entry'])
+dual_trace = any(entry.get('id') == 'myron27-dual-trace' for entry in menu['entry'])
+if a.source_repo is None:
+    need(dual_trace, 'Dual CPU trace entry missing from native FAT')
+if dual_trace:
+    need(menu['boot']['default'] == 'myron27-single-cpu', 'Single CPU must be the graphical default')
+    need(b'[myron home] bottom_starts=' in kernel and bytes.fromhex('8505093009e909ea0940') in kernel,
+         'Home swipe recorder or Consumer Menu descriptor missing from the compiled digitizer')
 scanout_handoff = {}
 if cpu_menu:
     if not historical:
@@ -165,7 +172,7 @@ else:
 need({'myron27-dyld-startup=1','launchd_log_serial=1','log=1'}<=set(args),'Continuous startup arguments missing')
 compute_profile = int(board['payload']['adt']['owned_memory_size'], 0) == 0x100000000
 if compute_profile:
-    expected_cpu_args = {'cpus=2','sheng-smp=1','armcpu-self-ipi=1'}
+    expected_cpu_args = {'cpus=1'} if dual_trace else {'cpus=2','sheng-smp=1','armcpu-self-ipi=1'}
     cpu_args = [token for token in args if token.split('=', 1)[0] in
                 {'cpus','cpumask','sheng-smp','sheng-smp-gic','armcpu-self-ipi','armcpu-spi-ipi','armcpu-skip-gic'}]
     need(sorted(cpu_args) == sorted(expected_cpu_args), 'Wrong CPU startup/interrupt policy in final FAT')
@@ -225,7 +232,7 @@ report=dict(result='passed',kind='continuous-xnu-source-boot',producer=producer,
     chosen_display_mode=gop_mode,home_button_type=int.from_bytes(buttons['home-button-type'],'little') if 'home-button-type' in buttons else None,
     display_definitions=display_definitions,display_arguments=sorted(DISPLAY_ARGUMENTS),display_runtime_qualified=False,
     required_symbols=sorted(required),buffer_trace_definitions=buffer_definitions,exit_trace_definitions=exit_trace_definitions,lockdown_state_definitions=lockdown_state_definitions,kernel_sha256=sha(kernel),firmware_verification=fv,root_handoff=host,
-    cpu_control_menu=cpu_menu,scanout_handoff_definitions=scanout_handoff,
+    cpu_control_menu=cpu_menu,dual_cpu_trace_menu=dual_trace,scanout_handoff_definitions=scanout_handoff,
     boot_sha256=sha(image),elapsed_seconds=round(time.monotonic()-start,1),root_install_reusable=True,phone_tested=False,desktop_reached=False)
 save(a.output/'continuous-report.json',report)
 m=copy.deepcopy(m);m['files']['root-startup.img']=dict(bytes=len(image),sha256=sha(image))

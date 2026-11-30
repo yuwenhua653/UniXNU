@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Adapted from Typeun/myron-device d9b6be4d75f5a8169aee65b02bb23cd88968c1eb.
-// Native SM8850/A840 hardware path for the 2 GiB myron iPhone27 port.
+// Native SM8850/A840 hardware path for the myron iPhone27 port.
 // Opt-in myron-gpu=1; no automatic Metal advertisement, panic page or fake fence.
 #include <IOKit/IOService.h>
 #include <IOKit/IOPlatformExpert.h>
@@ -13,7 +13,7 @@
 #include <kern/clock.h>
 #include <pexpert/pexpert.h>
 #include <mach/kmod.h>
-#include "MyronGpuPolicy.h"
+#include "MyronGpuSharedMemory.h"
 #include "MyronGpuFence.h"
 #include "MyronA840RenderConfig.h"
 extern "C" {
@@ -1019,7 +1019,7 @@ extern "C" size_t myron_gpu_snapshot(char *out, size_t cap) {
         }
         if(live.available && used<cap-1) {
             n=snprintf(out+used,cap-used,"gpu_overflow bytes=%u peak=%u grants=%u refused=%u limit=%u\n",
-                live.overflow[0],live.overflow[1],live.overflow[2],live.overflow[3],unsigned(MYRON_GPU_OVERFLOW_BYTES));
+                live.overflow[0],live.overflow[1],live.overflow[2],live.overflow[3],myron_gpu_shared_overflow_bytes());
             if(n>0)used+=(size_t)n<cap-used?(size_t)n:cap-used-1;
         }
         for(unsigned i=0;live.available && i<8 && used<cap-1;++i) {

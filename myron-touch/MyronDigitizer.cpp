@@ -19,11 +19,13 @@ static uint64_t keyObservedUs, keyAcceptedUs, keyMaxPollGapUs;
 static uint32_t keyReports, keyErrors, keyStable;
 static uint32_t keyPon, keyVolumeLevel=1, keyVolumeConfig, keyVolumeAvailable;
 static uint32_t keyVolumeUpPresses, keyVolumeDownPresses;
+static uint32_t bottomStarts, homeSwipes, homePending, homePresses, homeReleases, homeErrors;
 static int keyStatus;
 
 extern "C" size_t myron_touch_snapshot(char *out, size_t cap) {
     if (!out || !cap) return 0;
-    int n = snprintf(out, cap, "[myron touch] se=%d rail=%d rsc_id=%08x config=%08x probe=%d chip=%04x hid_reports=%u\n[myron key] bits=%u reports=%u errors=%u status=%d observed_us=%llu accepted_us=%llu max_poll_gap_us=%llu pon=%02x vol_up_ready=%u cfg=%08x level=%u up_presses=%u down_presses=%u\n",
+    int n = snprintf(out, cap, "[myron touch] se=%d rail=%d rsc_id=%08x config=%08x probe=%d chip=%04x hid_reports=%u\n[myron key] bits=%u reports=%u errors=%u status=%d observed_us=%llu accepted_us=%llu max_poll_gap_us=%llu pon=%02x vol_up_ready=%u cfg=%08x level=%u up_presses=%u down_presses=%u\n"
+        "[myron home] bottom_starts=%u swipes=%u presses=%u releases=%u errors=%u\n",
         __atomic_load_n(&busResult,__ATOMIC_RELAXED), __atomic_load_n(&railResult,__ATOMIC_RELAXED),
         __atomic_load_n(&rscId,__ATOMIC_RELAXED), __atomic_load_n(&rscConfig,__ATOMIC_RELAXED),
         __atomic_load_n(&probeResult,__ATOMIC_RELAXED), __atomic_load_n(&touchChip,__ATOMIC_RELAXED),
@@ -35,7 +37,10 @@ extern "C" size_t myron_touch_snapshot(char *out, size_t cap) {
         (unsigned long long)__atomic_load_n(&keyMaxPollGapUs,__ATOMIC_RELAXED),
         __atomic_load_n(&keyPon,__ATOMIC_RELAXED), __atomic_load_n(&keyVolumeAvailable,__ATOMIC_RELAXED),
         __atomic_load_n(&keyVolumeConfig,__ATOMIC_RELAXED), __atomic_load_n(&keyVolumeLevel,__ATOMIC_RELAXED),
-        __atomic_load_n(&keyVolumeUpPresses,__ATOMIC_RELAXED), __atomic_load_n(&keyVolumeDownPresses,__ATOMIC_RELAXED));
+        __atomic_load_n(&keyVolumeUpPresses,__ATOMIC_RELAXED), __atomic_load_n(&keyVolumeDownPresses,__ATOMIC_RELAXED),
+        __atomic_load_n(&bottomStarts,__ATOMIC_RELAXED), __atomic_load_n(&homeSwipes,__ATOMIC_RELAXED),
+        __atomic_load_n(&homePresses,__ATOMIC_RELAXED), __atomic_load_n(&homeReleases,__ATOMIC_RELAXED),
+        __atomic_load_n(&homeErrors,__ATOMIC_RELAXED));
     return n < 0 ? 0 : ((size_t)n < cap ? (size_t)n : cap-1);
 }
 
@@ -45,11 +50,13 @@ class MyronDigitizer : public IOHIDDevice {
     OSDeclareDefaultStructors(MyronDigitizer);
     bool keysOnly = false;
     MyronPowerHardware power;
+    MyronHomePulse home;
     IOBufferMemoryDescriptor *keyBuffer = nullptr;
     uint64_t lastKeyPollUs = 0;
-    static uint64_t nowUs() {
-        uint64_t ticks, frequency;
-        __asm__ volatile("isb; mrs %0, cntvct_el0" : "=r"(ticks) :: "memory");
+    uint64_t counterOrigin = 0;
+    uint64_t nowUs() const {
+        const uint64_t ticks = counter() - counterOrigin;
+        uint64_t frequency;
         __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(frequency));
         return frequency ? ticks / frequency * 1000000 + ticks % frequency * 1000000 / frequency : 0;
     }
@@ -230,7 +237,7 @@ class MyronDigitizer : public IOHIDDevice {
         auto self = OSDynamicCast(MyronDigitizer, owner);
         if (!self) return;
         if (self->keysOnly) {
-            const uint64_t now=nowUs();
+            const uint64_t now=self->nowUs();
             if(self->lastKeyPollUs && now>=self->lastKeyPollUs) {
                 const uint64_t gap=now-self->lastKeyPollUs;
                 if(gap>__atomic_load_n(&keyMaxPollGapUs,__ATOMIC_RELAXED))
@@ -248,8 +255,11 @@ class MyronDigitizer : public IOHIDDevice {
                 __atomic_store_n(&keyStable,(uint32_t)self->power.report(),__ATOMIC_RELAXED);
             }
             __atomic_store_n(&keyErrors,self->power.errors,__ATOMIC_RELAXED);
-            if (self->power.pending()) {
-                uint8_t report[]={5,self->power.report()};
+            if (self->home.phase == MyronHomePulse::Idle &&
+                __atomic_exchange_n(&homePending, 0u, __ATOMIC_ACQ_REL))
+                self->home.phase = MyronHomePulse::Press;
+            if (self->power.pending() || self->home.phase != MyronHomePulse::Idle) {
+                uint8_t report[]={5,self->home.report(self->power.report())};
                 // The workloop owns this preallocated descriptor until stop.
                 // Do not allocate from the kernel heap on a physical key edge.
                 IOReturn status=kIOReturnNoMemory;
@@ -259,8 +269,14 @@ class MyronDigitizer : public IOHIDDevice {
                 if(status==kIOReturnSuccess){
                     self->power.accepted();++self->power.reports;
                     __atomic_store_n(&keyReports,self->power.reports,__ATOMIC_RELAXED);
-                    __atomic_store_n(&keyAcceptedUs,nowUs(),__ATOMIC_RELAXED);
-                }
+                    __atomic_store_n(&keyAcceptedUs,self->nowUs(),__ATOMIC_RELAXED);
+                    if (self->home.phase == MyronHomePulse::Press)
+                        __atomic_fetch_add(&homePresses,1u,__ATOMIC_RELAXED);
+                    if (self->home.phase == MyronHomePulse::Release)
+                        __atomic_fetch_add(&homeReleases,1u,__ATOMIC_RELAXED);
+                    self->home.accepted();
+                } else if (self->home.phase != MyronHomePulse::Idle)
+                    __atomic_fetch_add(&homeErrors,1u,__ATOMIC_RELAXED);
             }
             source->setTimeoutMS(20);return;
         }
@@ -270,7 +286,13 @@ class MyronDigitizer : public IOHIDDevice {
             next = myron_touch_identify_and_start(&self->sensor) == 0 ? 5 : 500;
         } else if (!(readPin(self, ATTENTION, 4) & 1) || ++self->idlePolls >= 20) {
             self->idlePolls = 0;
-            int rc = myron_touch_read_contacts(&self->sensor, submit, self);
+            const uint32_t before = self->sensor.home.swipes;
+            int rc = myron_touch_read_contacts(&self->sensor, submit, self, (uint32_t)(self->nowUs()/1000));
+            __atomic_store_n(&bottomStarts,self->sensor.home.starts,__ATOMIC_RELAXED);
+            if (before != self->sensor.home.swipes) {
+                __atomic_store_n(&homeSwipes,self->sensor.home.swipes,__ATOMIC_RELAXED);
+                __atomic_store_n(&homePending,1u,__ATOMIC_RELEASE);
+            }
             if (!rc) self->readFailures = 0;
             else if (++self->readFailures >= 3) {
                 if (myron_touch_release(&self->sensor, submit, self) == 0) {
@@ -342,6 +364,7 @@ public:
     }
     void arm() {
         // IOHIDDevice::start retained this work loop before publishing interfaces.
+        counterOrigin = counter();
         ownsLoop = false;
         loop->release();
         timer->setTimeoutMS(1);

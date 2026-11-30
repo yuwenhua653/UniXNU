@@ -209,8 +209,90 @@ static void test_io_supply(void) {
     }
 }
 
+static void one_point(struct controller *c, unsigned flag, unsigned x, unsigned y)
+{
+    c->data[1] = 0x21;
+    point(c->data + 4, flag, 3, x, y);
+}
+
+static void test_home_swipe(void)
+{
+    struct controller c = {0};
+    struct myron_touch t = {.bus={&c,transfer,wait_us}, .ready=1};
+    struct swipe_case {
+        unsigned start_x, start_y, end_x, end_y, duration, expected;
+    } cases[] = {
+        {600,2600,610,2380,310,1}, {600,2540,600,2380,240,1},
+        {600,2600,600,2600,90,0}, {600,2100,600,1800,300,0},
+        {600,2600,870,2370,280,0}, {600,2600,600,2540,250,0},
+        {600,2600,600,2200,1600,0}, {20,2600,20,2250,260,0}
+    };
+    for (unsigned i=0; i<sizeof cases/sizeof cases[0]; ++i) {
+        struct swipe_case s = cases[i];
+        unsigned before = t.home.swipes;
+        one_point(&c,0,s.start_x,s.start_y);
+        /* Cross the 32-bit millisecond clock rollover between down and lift. */
+        uint32_t start = UINT32_MAX - 80;
+        assert(!myron_touch_read_contacts(&t,submit,&c,start));
+        c.data[1] = 0x20;
+        assert(!myron_touch_read_contacts(&t,submit,&c,start+30));
+        one_point(&c,2,s.end_x,s.end_y);
+        assert(!myron_touch_read_contacts(&t,submit,&c,start+60));
+        assert(t.home.swipes==before);
+        one_point(&c,1,0,0);
+        assert(!myron_touch_read_contacts(&t,submit,&c,start+s.duration));
+        assert(!myron_touch_read_contacts(&t,submit,&c,start+s.duration+5));
+        assert(t.home.swipes==before+s.expected);
+    }
+    unsigned before = t.home.swipes;
+    for (unsigned cancel=0; cancel<6; ++cancel) {
+        one_point(&c,0,600,2590);
+        assert(!myron_touch_read_contacts(&t,submit,&c,10));
+        one_point(&c,2,600,2300);
+        assert(!myron_touch_read_contacts(&t,submit,&c,120));
+        switch (cancel) {
+        case 0: /* Another finger touched, then left before the first finger. */
+            c.data[1]=0x22; point(c.data+12,0,4,700,1800);
+            assert(!myron_touch_read_contacts(&t,submit,&c,130));
+            break;
+        case 1:
+            one_point(&c,2,600,2570); /* Changed direction and returned to bottom. */
+            assert(!myron_touch_read_contacts(&t,submit,&c,130));
+            break;
+        case 2:
+            c.bad_crc=1; assert(myron_touch_read_contacts(&t,submit,&c,130)==-EBADMSG); c.bad_crc=0;
+            break;
+        case 3:
+            assert(!myron_touch_release(&t,submit,&c));
+            break;
+        case 4:
+            c.data[0]=c.data[1]=0xff;
+            assert(!myron_touch_read_contacts(&t,submit,&c,130) && !t.ready);
+            c.data[0]=0; t.ready=1;
+            break;
+        case 5:
+            c.reject=1; one_point(&c,1,0,0);
+            assert(myron_touch_read_contacts(&t,submit,&c,130)==-EIO); c.reject=0;
+            break;
+        }
+        one_point(&c,1,0,0);
+        assert(!myron_touch_read_contacts(&t,submit,&c,180) && t.home.swipes==before);
+    }
+    /* Protocol v1 can signal lift with a genuine empty contact snapshot. */
+    memset(c.data,0xff,sizeof c.data);
+    c.data[0]=0; c.data[1]=1; c.data[2]=2; c.data[3]=88;
+    c.data[4]=0x3a; c.data[5]=40; /* id 3 at 600,2600 */
+    assert(!myron_touch_read_contacts(&t,submit,&c,20));
+    c.data[2]=0x82; c.data[4]=0x38; c.data[5]=252; /* move to 2300 */
+    assert(!myron_touch_read_contacts(&t,submit,&c,180));
+    c.data[1]=0; c.data[4]=0xff;
+    assert(!myron_touch_read_contacts(&t,submit,&c,220));
+    assert(t.home.swipes==before+1);
+}
+
 int main(void)
 {
+    test_home_swipe();
     test_io_supply();
     descriptor();
     struct wires wires={.cs=2};
@@ -227,36 +309,36 @@ int main(void)
     for (unsigned flag=0; flag<3; ++flag) {
         const unsigned sequence[]={0,2,1};
         point(c.data+4,sequence[flag],0,20,30);
-        assert(!myron_touch_read_contacts(&t,submit,&c));
+        assert(!myron_touch_read_contacts(&t,submit,&c,0));
         assert(c.report[61]==1 && c.report[2]==0 && c.report[1]==(flag==2?6:7));
         for (unsigned i=1;i<MYRON_FINGERS;++i) assert(!(c.report[1+6*i]&4));
     }
     c.data[1]=0x22;
     point(c.data+4,0,7,1199,2607); point(c.data+12,0,1,0,0);
-    assert(!myron_touch_read_contacts(&t,submit,&c) && c.report[61]==2 && c.report[2]==1);
+    assert(!myron_touch_read_contacts(&t,submit,&c,0) && c.report[61]==2 && c.report[2]==1);
     assert(c.report[7]==7 && c.report[8]==7 && t.x[7]>32730 && t.y[7]>32730);
     c.data[1]=0x21; point(c.data+4,2,7,600,1304);
-    c.reject=1; assert(myron_touch_read_contacts(&t,submit,&c)==-EIO && t.active==130);
-    c.reject=0; assert(!myron_touch_read_contacts(&t,submit,&c) && t.active==128);
+    c.reject=1; assert(myron_touch_read_contacts(&t,submit,&c,0)==-EIO && t.active==130);
+    c.reject=0; assert(!myron_touch_read_contacts(&t,submit,&c,0) && t.active==128);
     assert(c.report[1]==7 && c.report[2]==7 && c.report[7]==6 && c.report[8]==1);
     uint16_t last=t.x[7]; assert(last>=16383 && last<=16384);
     unsigned count=c.reports;
     c.data[1]=0x20;
-    for (unsigned i=0; i<30; ++i) assert(!myron_touch_read_contacts(&t,submit,&c));
+    for (unsigned i=0; i<30; ++i) assert(!myron_touch_read_contacts(&t,submit,&c,0));
     assert(t.active==128 && c.reports==count);
     c.bad_crc=1; unsigned before=c.calls;
-    assert(myron_touch_read_contacts(&t,submit,&c)==-EBADMSG && c.calls-before==3);
+    assert(myron_touch_read_contacts(&t,submit,&c,0)==-EBADMSG && c.calls-before==3);
     c.bad_crc=0; c.bad_status=1;
-    assert(myron_touch_read_contacts(&t,submit,&c)==-EIO && t.active==128 && c.reports==count);
+    assert(myron_touch_read_contacts(&t,submit,&c,0)==-EIO && t.active==128 && c.reports==count);
     c.bad_status=0; c.data[1]=0x22; point(c.data+12,2,7,1,2);
-    assert(myron_touch_read_contacts(&t,submit,&c)==-EBADMSG && c.reports==count);
+    assert(myron_touch_read_contacts(&t,submit,&c,0)==-EBADMSG && c.reports==count);
     c.data[1]=0x21; point(c.data+4,1,7,0,0);
-    assert(!myron_touch_read_contacts(&t,submit,&c) && !t.active && c.report[1]==6);
+    assert(!myron_touch_read_contacts(&t,submit,&c,0) && !t.active && c.report[1]==6);
     assert((unsigned)(c.report[3]|c.report[4]<<8)==last && c.report[61]==1);
     memset(c.data,0xff,sizeof(c.data)); c.data[0]=0; c.data[1]=1;
     c.data[2]=0; c.data[3]=40; c.data[4]=0x40; c.data[5]=80;
-    assert(!myron_touch_read_contacts(&t,submit,&c) && t.active==16);
+    assert(!myron_touch_read_contacts(&t,submit,&c,0) && t.active==16);
     memset(c.data,0xff,sizeof(c.data));
-    assert(!myron_touch_read_contacts(&t,submit,&c) && !t.ready && !t.active && c.report[1]==6);
-    puts("PASS: SPI mode 0, probe, TIC readback, CRC, v1/v2 contacts, XY, two fingers, moves, lifts, dropped report, controller restart");
+    assert(!myron_touch_read_contacts(&t,submit,&c,0) && !t.ready && !t.active && c.report[1]==6);
+    puts("PASS: SPI, probe, CRC, v1/v2 contacts, moves, lifts and bottom-edge Home gesture with cancellation");
 }

@@ -78,20 +78,30 @@ int main(){
         for(int i=0;i<2;++i)myronPonSample(p,d,true,0x40);
         assert(myronButtonBits(p,u,d)==4); // read failure does not poison future presses
     }
-    // Parse the actual HID descriptor: report 5 has three one-bit consumer
-    // inputs in this order and five padding bits, not a missing down usage.
-    unsigned usages[3]{},usageCount=0,size=0,count=0,reportId=0,inputBits=0;
+    // Report 5 keeps the three physical bits and uses bit 3 for Consumer Menu.
+    unsigned usages[4]{},usageCount=0,size=0,count=0,reportId=0,inputBits=0;
     for(unsigned i=0;i<sizeof(myron_power_descriptor);){
         uint8_t prefix=myron_power_descriptor[i++];unsigned n=prefix&3;if(n==3)n=4;
         assert(i+n<=sizeof(myron_power_descriptor));unsigned v=0;
         for(unsigned j=0;j<n;++j)v|=unsigned(myron_power_descriptor[i++])<<(8*j);
         if(prefix==0x85)reportId=v;
-        if(prefix==0x09 && reportId==5){assert(usageCount<3);usages[usageCount++]=v;}
+        if(prefix==0x09 && reportId==5){assert(usageCount<4);usages[usageCount++]=v;}
         if(prefix==0x75)size=v;
         if(prefix==0x95)count=v;
-        if(prefix==0x81){inputBits+=size*count;if(v==2){assert(size==1&&count==3);}}
+        if(prefix==0x81){inputBits+=size*count;if(v==2){assert(size==1&&count==4);}}
     }
-    assert(usageCount==3&&usages[0]==0x30&&usages[1]==0xe9&&usages[2]==0xea&&inputBits==8);
+    assert(usageCount==4&&usages[0]==0x30&&usages[1]==0xe9&&usages[2]==0xea&&usages[3]==0x40&&inputBits==8);
+    for (uint8_t keys=0; keys<8; ++keys) {
+        MyronHomePulse home;
+        assert(home.report(keys)==keys);
+        home.phase=MyronHomePulse::Press;
+        assert(home.report(keys)==(keys|8));
+        assert(home.report(keys^1)==((keys^1)|8)); // Rejected press, physical key changes on retry.
+        home.accepted(); assert(home.phase==MyronHomePulse::Release);
+        assert(home.report(keys^1)==(keys^1));
+        assert(home.report(keys)==keys); // Rejected lift, retry before the next press.
+        home.accepted(); assert(home.phase==MyronHomePulse::Idle);
+    }
     IO io;uint8_t value=0;assert(myronPowerRead(io,7,&value)&&value==0x80&&io.writes==1);
     io.status=0;assert(!myronPowerRead(io,7,&value)&&io.delays==500);
     io.status=3;assert(!myronPowerRead(io,7,&value));

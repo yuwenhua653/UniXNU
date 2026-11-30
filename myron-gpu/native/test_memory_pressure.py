@@ -24,7 +24,8 @@ with tempfile.TemporaryDirectory() as temp:
     baseline=(fixture/'test_memory.cpp').read_text().replace('int main()','int baseline_main()')
     test=root/'test.cpp'
     test.write_text(baseline+'''
-#include "MyronGpuPolicy.h"
+#include "MyronGpuSharedMemory.h"
+extern "C" { uint64_t max_mem = UINT64_C(2) << 30; }
 extern "C" volatile uint32_t myron_gpu_overflow_stats[4];
 int main(){
  constexpr size_t half=MYRON_GPU_OVERFLOW_BYTES/2;
@@ -55,6 +56,18 @@ int main(){
  myron_gpu_overflow_stats[3]=UINT32_MAX;
  CHECK(c.allocate(MYRON_GPU_OVERFLOW_BYTES+4096,40,false,MYRON_GPU_OVERFLOW_BYTES+4096,true)==kIOReturnNoResources);
  CHECK(myron_gpu_overflow_stats[3]==0 && !myron_gpu_overflow_stats[0]);
+ // Exercise the shared cap on the 4 GiB profile using the same allocator.
+ max_mem=(UINT64_C(4)<<30)-1;
+ CHECK(myron_gpu_shared_overflow_bytes()==MYRON_GPU_OVERFLOW_BYTES);
+ ++max_mem;
+ CHECK(myron_gpu_shared_overflow_bytes()==2*MYRON_GPU_OVERFLOW_BYTES);
+ NativeAdrenoMemory group[4];
+ for(auto &bo:group)CHECK(bo.allocate(half,40,false,half,true)==0);
+ CHECK(myron_gpu_overflow_stats[0]==2*MYRON_GPU_OVERFLOW_BYTES);
+ CHECK(c.allocate(4096,40,false,4096,true)==kIOReturnNoResources);
+ CHECK(group[1].release()==0 && c.allocate(half,40,false,half,true)==0);
+ for(auto &bo:group)CHECK(bo.release()==0);
+ CHECK(c.release()==0 && !myron_gpu_overflow_stats[0]);
  // Allocation/prepare/metadata/cache failures must roll back the charge.
  for(unsigned failure=0;failure<4;++failure){
   reset();NativeAdrenoMemory m;
@@ -70,7 +83,7 @@ int main(){
  // Quarantined pages remain charged; never recycle DMA-unsafe memory.
  CHECK(m.release()==kIOReturnBusy && myron_gpu_overflow_stats[0]==16384);
  discardFixtureAfterQuarantine();myron_gpu_overflow_stats[0]=0;
- puts("PASS bounded BO overflow: cap, reuse, failures, DMA holds, quarantine");
+ puts("PASS shared BO overflow: 2/4 GiB caps, reuse, failures, DMA holds, quarantine");
  return 0;
 }
 ''')

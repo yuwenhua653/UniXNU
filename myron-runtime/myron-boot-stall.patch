@@ -2,7 +2,7 @@ diff --git a/device/myron27/build_payload.py b/device/myron27/build_payload.py
 index 6706ecc..a1bc67d 100644
 --- a/device/myron27/build_payload.py
 +++ b/device/myron27/build_payload.py
-@@ -103,9 +103,8 @@ if assets:
+@@ -103,9 +103,9 @@ if assets:
      text=text.replace('path = "Payloads/kernel.macho"\n',
                        'path = "Payloads/kernel.macho"\ninitrd = "Payloads/scratch-data.img"\n')
      if a.dyld_startup_probe:
@@ -11,6 +11,7 @@ index 6706ecc..a1bc67d 100644
 -                           'MYRON iOS 27 continuous boot - EXPERIMENTAL')
 +        from myron_cpu_menu import add_control
 +        text = add_control(text)
++        line = check_args(tomllib.loads(text)['entry'][0]['args'].split())
      config_path.write_text(text)
  for f in sorted(stage.rglob('*'), reverse=True): os.utime(f, (EPOCH, EPOCH))
  os.utime(stage, (EPOCH, EPOCH))

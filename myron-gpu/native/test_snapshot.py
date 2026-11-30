@@ -24,7 +24,8 @@ fixture=r'''
 #include <cassert>
 #include "MyronGpuBoard.h"
 #include "MyronGpuRuntime.h"
-#include "MyronGpuPolicy.h"
+#include "MyronGpuSharedMemory.h"
+extern "C" { uint64_t max_mem = UINT64_C(4) << 30; }
 extern "C" void myron_gpu_runtime(MyronGpuRuntime *p){
  *p={};p->available=1;p->opens=2;p->calls=30;p->selector=4;p->mailbox=15;p->submitted=19;p->retired=18;
  for(auto &v:p->pool)v=UINT32_MAX;
@@ -58,6 +59,7 @@ int main(){
  assert(strstr(text,"gpu_live valid=1 opens=2 calls=30")&&strstr(text,"submitted=19 retired=18"));
  assert(strstr(text,"gpu_method id=19")&&strstr(text,"gpu_client slot=4")&&strstr(text,"max_us=18446744073709551615"));
  assert(strstr(text,"gpu_overflow")&&strstr(text,"gpu_owner")&&strstr(text,"gpu_failure"));
+ assert(strstr(text,"limit=268435456"));
  assert(strstr(text,"ctx=e00002d8")&&strstr(text,"wait=-1")&&strstr(text,"zap_auth=-22"));
  myron_gpu_complete=0;myron_gpu_snapshot(text,sizeof text);assert(!strstr(text,"gpu_cp"));
  puts("PASS actual GPU snapshot: all capacities 0..6144, complete-only details and live counters");

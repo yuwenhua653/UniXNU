@@ -46,6 +46,24 @@ DISPLAY_ARGUMENTS = frozenset({'myron27-display=1','offline-legacy-phase=4',
     'offline-legacy-register=1','offline-legacy-gop=1','offline-legacy-validate=1',
     'offline-legacy-transfer=1','offline-legacy-retire=1','offline-legacy-cpu-present=1','vsync=60'})
 
+SCANOUT_HANDOFF_SYMBOLS = frozenset({
+    '_scanout_writer_waits', '_scanout_release_calls', '_logo_writer',
+    '_myron_boot_progress_prepare_scanout', '_myron_boot_log_snapshot',
+    '_native_legacy_try_scanout',
+})
+
+
+def require_scanout_handoff(definitions):
+    """The optimized log formatter can emit the field labels as instructions."""
+    missing = sorted(name for name in SCANOUT_HANDOFF_SYMBOLS if not definitions.get(name))
+    if missing:
+        raise ValueError(f'Final kernel is missing graphical scanout handoff definitions: {missing}')
+    addresses = {name: definitions[name] for name in sorted(SCANOUT_HANDOFF_SYMBOLS)}
+    if len(set(addresses.values())) != len(addresses):
+        raise ValueError('Graphical scanout counters, writer state and hooks must be distinct')
+    return addresses
+
+
 def require_cpu_display(data):
     definitions=kernel_definitions(data)
     missing=sorted(DISPLAY_SYMBOLS-definitions.keys())

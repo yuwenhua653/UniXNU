@@ -8,6 +8,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from myron_continuous_contract import kernel_definitions, require_buffer_trace, BUFFER_TRACE_SYMBOLS, BUFFER_TRACE_MARKER, require_exit_trace, EXIT_TRACE_SYMBOLS, EXIT_TRACE_MARKER
 from myron_continuous_contract import require_lockdown_state, LOCKDOWN_STATE_SYMBOLS, REBOOT_TRACE_MARKER, CONSOLE_ROUTE_MARKER, SHUTDOWN_LOG_MARKER, SHUTDOWN_LOG_REASON_MARKERS, SHUTDOWN_LOG_SYMBOLS
 from myron_continuous_contract import require_cpu_display, DISPLAY_SYMBOLS
+from myron_continuous_contract import require_scanout_handoff, SCANOUT_HANDOFF_SYMBOLS
 from myron_continuous_contract import SHUTDOWN_LOG_LEGACY_SYMBOLS, SHUTDOWN_LOG_CAPTURE_SYMBOLS
 BUFFER_TEST_SYMBOLS = BUFFER_TRACE_SYMBOLS | SHUTDOWN_LOG_LEGACY_SYMBOLS
 class ContractTests(unittest.TestCase):
@@ -125,6 +126,20 @@ class ContractTests(unittest.TestCase):
         for name in DISPLAY_SYMBOLS:
             with self.subTest(name=name),self.assertRaises(ValueError):require_cpu_display(sample(missing=name))
         with self.assertRaises(ValueError):require_cpu_display(self.buffer_sample(text=b'myron GOP display registered'))
+
+    def test_scanout_accepts_compiled_counters_without_literal_labels(self):
+        raw = self.buffer_sample(symbols=SCANOUT_HANDOFF_SYMBOLS, marker=False)
+        definitions = kernel_definitions(raw)
+        self.assertNotIn(b'scanout_writer_waits=', raw)
+        self.assertEqual(require_scanout_handoff(definitions), definitions)
+        for name in SCANOUT_HANDOFF_SYMBOLS:
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                require_scanout_handoff(kernel_definitions(self.buffer_sample(
+                    symbols=SCANOUT_HANDOFF_SYMBOLS, missing=name,
+                    text=b'scanout_writer_waits=\0scanout_release_calls=')))
+        definitions['_scanout_release_calls'] = definitions['_scanout_writer_waits']
+        with self.assertRaisesRegex(ValueError, 'distinct'):
+            require_scanout_handoff(definitions)
 if __name__=='__main__':unittest.main()
 
 

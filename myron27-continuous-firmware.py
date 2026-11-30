@@ -14,6 +14,12 @@ import time
 import tomllib
 import zlib
 
+# Validate the input with this assembler's contract, including when the native
+# producer checkout stages a copy of the older verifier in the device tree.
+from myron_continuous_contract import (BUFFER_TRACE_SYMBOLS, DISPLAY_ARGUMENTS, kernel_definitions,
+    require_buffer_trace, require_exit_trace, require_lockdown_state, require_cpu_display,
+    require_scanout_handoff)
+
 p=argparse.ArgumentParser(description=__doc__)
 for n in ('base','work','output','clang-bin','qemu'):p.add_argument('--'+n,type=Path,required=True)
 p.add_argument("--source-repo", type=Path, help="Exact pinned source checkout for a previously qualified native artifact")
@@ -23,6 +29,7 @@ if bool(a.source_repo) != bool(a.producer_run): p.error("Recovery requires both 
 for k,v in vars(a).items():
     if isinstance(v,Path):setattr(a,k,v.resolve())
 repo=a.source_repo or Path(__file__).resolve().parent
+historical = a.source_repo is not None and not (repo/'myron-runtime/myron-scanout-handoff.patch').is_file()
 spec=importlib.util.spec_from_file_location('boot_only',repo/'myron27-boot-only.py')
 bp=importlib.util.module_from_spec(spec);spec.loader.exec_module(bp)
 need,sha,save=bp.need,bp.sha,bp.save
@@ -51,7 +58,6 @@ subprocess.run([sys.executable,str(repo/'myron27-build.py'),'--source-only'],env
 device=Path(os.environ['RUNNER_TEMP'])/'myron-iphone27/device/myron27';sys.path.insert(0,str(device))
 from prepare_firmware_source import prepare
 from prepare_loader import prepare as loader
-from myron_continuous_contract import kernel_definitions, require_buffer_trace, BUFFER_TRACE_SYMBOLS, require_exit_trace, require_lockdown_state, require_cpu_display, DISPLAY_ARGUMENTS
 up=a.work/'upstream'
 bp.checkout('https://github.com/UniXNU/UniXNU.git','04573c510c5fd4892ca6948739389141cc9e05f5',up)
 bp.checkout('https://github.com/UniXNU/DarwinBoot.git','3c75734014cdab0acd9541e88057b7606ee7ae08',up/'drivers/DarwinBoot')
@@ -62,7 +68,7 @@ has_metal='EFI/UniXNU/Payloads/kernel.macho.gpuaddon' in hashes
 need(set(hashes)=={'EFI/UniXNU/Payloads/'+n for n in ('kernel.macho','kernel.macho.adt','kernel.macho.trustcache','scratch-data.img')+(('kernel.macho.gpuaddon',) if has_metal else ())},'Unexpected payload inventory')
 for name,digest in hashes.items():need(sha(read(name[len('EFI/UniXNU/'):]))==digest,'Embedded file mismatch '+name)
 setup_capacity = None
-if not a.source_repo or (repo/'myron-setup-data.patch').exists():
+if not historical or (repo/'myron-setup-data.patch').exists():
     from prepare_data_volume import check_setup_seed
     setup_capacity = check_setup_seed(read('Payloads/scratch-data.img'))
 from payload_adt import parse as parse_adt
@@ -71,18 +77,18 @@ chosen=embedded_adt['/device-tree/chosen']
 board=tomllib.loads((device/'board.toml').read_text())
 board_adt=board['adt']
 gop_mode={'display-scale':3,'display-rotation':0}
-if a.source_repo:
+if historical:
     # Historical recovery verifies the display declarations of its own pinned board.
     board_words=board_adt['chosen']['u32']
     gop_mode={key:board_words[key] for key in gop_mode if key in board_words}
 for key,expected in gop_mode.items():
     need(chosen.get(key)==expected.to_bytes(4,'little'),'Embedded /chosen/'+key+' differs from the myron GOP mode')
 product=embedded_adt.get('/device-tree/product',{})
-if not a.source_repo or 'product' in board_adt:
+if not historical or 'product' in board_adt:
     phone_strings={'product-name':'iPhone 11','product-description':'iPhone 11',
                   'artwork-device-idiom':'phone','compatible-device-fallback':'iPhone15,2'}
     phone_words={'artwork-scale-factor':3,'artwork-device-subtype':2556,'thin-bezel':1}
-    if a.source_repo:
+    if historical:
         phone_strings=board_adt['product']['string']
         phone_words=board_adt['product']['u32']
     for key,value in phone_strings.items():
@@ -90,7 +96,7 @@ if not a.source_repo or 'product' in board_adt:
     for key,value in phone_words.items():
         need(product.get(key)==value.to_bytes(4,'little'),'Embedded /product/'+key+' differs from reviewed myron UI profile')
 buttons=embedded_adt.get('/device-tree/buttons',{})
-if not a.source_repo or 'buttons' in board_adt:
+if not historical or 'buttons' in board_adt:
     for key,value in {'compatible':b'buttons\0','device_type':b'buttons\0',
                       'button-names':b'hold\0voldown\0volup\0','home-button-type':(2).to_bytes(4,'little')}.items():
         need(buttons.get(key)==value,'Embedded /buttons/'+key+' differs from the myron hardware')
@@ -134,20 +140,20 @@ menu=tomllib.loads(read('unixnu.toml').decode());entries=[e for e in menu['entry
 need(len(entries)==1, 'Menu has no unique default')
 args = entries[0]['args'].split()
 cpu_menu = any(entry.get('id') == 'myron27-single-cpu' for entry in menu['entry'])
+scanout_handoff = {}
 if cpu_menu:
-    if not a.source_repo:
-        need(b'scanout_writer_waits=' in kernel and b'scanout_release_calls=' in kernel,
-             'Final kernel is missing graphical scanout handoff counters')
+    if not historical:
+        scanout_handoff = require_scanout_handoff(definitions)
     from myron_cpu_menu import verify_cpu_menu
     verify_cpu_menu(menu)
 else:
-    need(a.source_repo is not None and 'myron-boot-trace=1' not in args, 'CPU selection menu is missing')
+    need(historical and 'myron-boot-trace=1' not in args, 'CPU selection menu is missing')
     need(menu['boot']['timeout']==(0 if 'boot-progress=3' in args else -1) and menu['boot']['rotate']==0,'Menu timeout differs from the selected boot mode')
 e=entries[0]
 need(e['type']=='xnu' and e['path']=='Payloads/kernel.macho' and e['initrd']=='Payloads/scratch-data.img','Unexpected boot entry')
 args=e['args'].split()
 need(('myron-gpu-metal=1' in args)==has_metal,'Metal activation must match the verified addon')
-if not a.source_repo or 'boot-progress=3' in args:
+if not historical or 'boot-progress=3' in args:
     need(args.count('boot-progress=3')==1 and '-v' not in args and 'boot-progress=2' not in args,
          'Normal boot must select the graphical recorder without verbose console')
     import re
@@ -167,7 +173,7 @@ if compute_profile:
         need(chosen.get(key) == value.to_bytes(8,'little'), 'Wrong RAM geometry in final FAT: '+key)
     need('_myron_compute_snapshot' in definitions, 'Final kernel lacks the myron RAM/CPU observer')
 else:
-    need(a.source_repo and args.count('cpus=1') == 1, 'Historical CPU profile requires exact recovery sources')
+    need(historical and args.count('cpus=1') == 1, 'Historical CPU profile requires exact recovery sources')
 need(DISPLAY_ARGUMENTS<=set(e['args'].split()),'Continuous CPU-display arguments missing')
 h=lambda n:hashes['EFI/UniXNU/Payloads/'+n]
 header=(f'#define MYRON_KERNEL_FAT_BYTES 0x{len(fat):x}ULL\n#define MYRON_KERNEL_FAT_CRC32 0x{zlib.crc32(fat):08x}U\n'
@@ -219,7 +225,8 @@ report=dict(result='passed',kind='continuous-xnu-source-boot',producer=producer,
     chosen_display_mode=gop_mode,home_button_type=int.from_bytes(buttons['home-button-type'],'little') if 'home-button-type' in buttons else None,
     display_definitions=display_definitions,display_arguments=sorted(DISPLAY_ARGUMENTS),display_runtime_qualified=False,
     required_symbols=sorted(required),buffer_trace_definitions=buffer_definitions,exit_trace_definitions=exit_trace_definitions,lockdown_state_definitions=lockdown_state_definitions,kernel_sha256=sha(kernel),firmware_verification=fv,root_handoff=host,
-    cpu_control_menu=cpu_menu,boot_sha256=sha(image),elapsed_seconds=round(time.monotonic()-start,1),root_install_reusable=True,phone_tested=False,desktop_reached=False)
+    cpu_control_menu=cpu_menu,scanout_handoff_definitions=scanout_handoff,
+    boot_sha256=sha(image),elapsed_seconds=round(time.monotonic()-start,1),root_install_reusable=True,phone_tested=False,desktop_reached=False)
 save(a.output/'continuous-report.json',report)
 m=copy.deepcopy(m);m['files']['root-startup.img']=dict(bytes=len(image),sha256=sha(image))
 r=m['image_reports']['root-startup.img'];r.update(sha256=sha(image),fd_sha256=sha(fd),firmware_report_sha256=sha((a.output/'continuous-report.json').read_bytes()),firmware_report_scope='continuous-xnu-linux-firmware')

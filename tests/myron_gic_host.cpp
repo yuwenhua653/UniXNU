@@ -55,20 +55,23 @@ int main() {
     for (bool remote : {false, true}) {
         ArmCpu cpu{distBase, base, 0, sizeof frames, 0x100, true};
         gRemoteGic = remote;
-        coreAffinity = 0x100;
+        coreAffinity = 0x80000100;
         allowCompletion = false;
         assert(!cpu.wakeRedistributor(!remote));
         assert(posted && interfaces == 0);
         allowCompletion = true;
         assert(cpu.wakeRedistributor(!remote));
+        assert(cpu.affinity == 0x100);
         assert(cpu.redist == base + gRedistStride);
         cpu.enableGic();
         assert(enabled == ((1U << 27) | 1U) && distWrites == 0 && interfaces == 1);
         interfaces = enabled = 0;
     }
     ArmCpu boot{distBase, base, 0, sizeof frames, 0, false};
+    ArmCpu wrong{distBase, base, 0, sizeof frames, 0x100, true};
     gRemoteGic = false;
-    coreAffinity = 0;
+    coreAffinity = 0x80000000;
+    assert(!wrong.wakeRedistributor(true));
     assert(boot.wakeRedistributor(true));
     boot.enableGic();
     assert(boot.redist == base && distWrites == 1 && interfaces == 1);

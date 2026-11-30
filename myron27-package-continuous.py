@@ -61,15 +61,18 @@ folder='continuous-boot-'+str(a.run)
 menu=(source/'UPDATE-BOOT.cmd').read_text().replace('boot-update-'+str(old.RUN),folder).replace(str(old.RUN),str(a.run)).replace('Linux/Clang 18 boot comparison','continuous XNU boot').replace('START-IOS27-LINUX-README-CN.txt','START-IOS27-CONTINUOUS-README-CN.txt')
 handoff = r['root_handoff']
 dual_trace = r.get('dual_cpu_trace_menu', False)
+dual_irq_fix = r.get('dual_cpu_irq_fix', False)
 if handoff.get('owned_memory_bytes') == 0x100000000:
     assert handoff['memory']['window_bytes'] == 0x102000000
     args = handoff['kernel_args'].split()
-    if dual_trace:
+    if dual_trace and not dual_irq_fix:
         assert [arg for arg in args if arg.startswith(('cpus=', 'sheng-smp=', 'armcpu-self-ipi='))] == ['cpus=1']
         notes = '默认使用 4 GiB 单核。从竖屏底边中间向上滑约一个指宽再松手，可以测试返回主屏幕。\n'
     else:
         assert {'cpus=2', 'sheng-smp=1', 'armcpu-self-ipi=1'} <= set(args)
         notes = '本版使用 4 GiB 内存，首轮启用 CPU0 和 CPU1。\n'
+        if dual_irq_fix:
+            notes += '双核驱动已调整跨核唤醒和定时器中断处理。进入桌面后可同时测试底边上滑返回主屏幕。\n'
     notes += '''更新复用现有的 16 GiB Data 和已安装应用。
 进入桌面后打开设置和一个之前卡顿的应用，然后进入 recovery 运行 READ-IOS27-LOG.cmd。
 日志里的 [myron compute] 会记录内核识别的内存、CPU1 启动状态，以及两个核心各自的定时器和核间中断计数。
@@ -101,8 +104,9 @@ guide='myron iOS27 连续启动版\n\n' + notes + '''复用已安装的 unixnu�
 '''
 text_trace = 'myron-boot-trace=1' in handoff['kernel_args'].split()
 if dual_trace:
+    order = '第一项双核，第二项单核' if dual_irq_fix else '第一项单核，第二项双核'
     guide=guide.replace('正常启动自动进入 iOS，黑底苹果标志应保持到系统提交首帧。',
-        '菜单倒数 5 秒启动第一项单核。第二项为图形双核，第三项为显示启动阶段的双核。'
+        f'菜单倒数 5 秒启动第一项。{order}，第三项为显示启动阶段的双核。'
         '短按并松开音量加切换选项，按住约 1 秒再松开确认。')
     guide=guide.replace('若一直停在苹果标志，直接进入已有 recovery 采集启动日志。',
         '双核停住时可选第三项复现，拍下最后一屏，再进 recovery 采集日志。'

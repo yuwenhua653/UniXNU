@@ -38,6 +38,33 @@ def check_gic(cpu, work, cxx):
     assert secondary.index('ml_install_interrupt_handler (') < secondary.index('enableGic ()') < secondary.index('enableCPUTimeBase (true)')
 
 
+def check_irq(cpu, work, cxx):
+    # Replay the driver's dispatch and SGI routing. Only privileged register accesses use the GIC model.
+    bodies = [function(cpu, signature) for signature in (
+        'static inline uint64_t acknowledgeInterrupt (', 'static inline void completeInterrupt (',
+        'void __attribute__((noinline)) ArmCpu::handleIpi (', 'void ArmCpu::interrupt (',
+        'void ArmCpu::signalCPU (',
+    )]
+    budget = next(line for line in cpu.splitlines() if line.startswith('static constexpr unsigned kIrqBudget'))
+    body = '\n'.join([budget, *bodies])
+    registers = {
+        r'__asm__ volatile ("mrs %0, icc_iar1_el1\n\tdsb sy" : "=r" (id) :: "memory");': 'id = readIar();',
+        r'__asm__ volatile ("msr icc_eoir1_el1, %0\n\tisb" :: "r" (id) : "memory");': 'writeEoi(id);',
+        r'__asm__ volatile ("dsb ishst\n\tmsr icc_sgi1r_el1, %0\n\tisb" :: "r" (sgi) : "memory");': 'sendSgi(sgi);',
+        '__asm__ volatile ("isb" ::: "memory");': 'syncTimer();',
+        '__asm__ volatile ("dsb sy" ::: "memory");': 'syncDevice();',
+    }
+    for asm, operation in registers.items():
+        assert asm in body
+        body = body.replace(asm, operation)
+    assert '__asm__' not in body
+    (work / 'irq.inc').write_text(body)
+    exe = work / 'irq-test'
+    subprocess.run([cxx, '-std=c++17', '-Wall', '-Wextra', '-Werror', '-I', str(work),
+                    str(Path(__file__).with_name('myron_irq_host.cpp')), '-o', str(exe)], check=True)
+    subprocess.run([str(exe)], check=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--device', type=Path, required=True)
@@ -59,6 +86,7 @@ def main():
     with tempfile.TemporaryDirectory() as work:
         work = Path(work)
         check_gic(cpu, work, args.cxx)
+        check_irq(cpu, work, args.cxx)
         (work / 'memory.inc').write_text('\n'.join([
             files[board + 'MemoryWindow.h']['content'],
             function(memory, 'STATIC UINT64 WindowCells ('),

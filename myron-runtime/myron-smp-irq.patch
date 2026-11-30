@@ -1,0 +1,211 @@
+diff --git a/device/myron27/drivers/ArmCpu/ArmCpu.cpp b/device/myron27/drivers/ArmCpu/ArmCpu.cpp
+--- a/device/myron27/drivers/ArmCpu/ArmCpu.cpp
++++ b/device/myron27/drivers/ArmCpu/ArmCpu.cpp
+@@ -82,6 +82,7 @@
+   static void registerSecondaryThread (void *argument, wait_result_t);
+   void enableGic (void);
+   void interrupt (void);
++  void handleIpi (uint64_t id);
+   static void dispatch (void *target, void *, void *, int);
+ public:
+   IOService *probe (IOService *provider, SInt32 *score) override;
+@@ -319,7 +320,11 @@
+   uintptr_t frames = redistBase;
+   // local: this core finds its own frame from MPIDR. Remote: the boot CPU prepares a not-yet-started core's frame
+   // from the DT affinity, so the new core never needs GIC MMIO of its own.
+-  if (local) { __asm__ volatile ("mrs %0, mpidr_el1" : "=r" (affinity)); }
++  if (local) {
++    uint64_t mpidr;
++    __asm__ volatile ("mrs %0, mpidr_el1" : "=r" (mpidr));
++    if ((mpidr & 0xff00ffffffULL) != affinity) { return false; }
++  }
+   uint32_t target = static_cast<uint32_t> ((affinity & 0xffffff) | ((affinity >> 8) & 0xff000000));
+   redist = 0;
+   for (uint64_t offset = 0; offset + 0x20000 <= redistSize;) {
+@@ -412,18 +417,21 @@
+   OSData *reg = OSDynamicCast (OSData, provider->getProperty ("reg"));
+   memcpy (&physical, reg->getBytesNoCopy (), sizeof (physical));
+   logicalId = static_cast<uint32_t> (ml_get_cpu_number (physical));
++  // Publish the DT routing affinity once. Other cores use it to target IPIs.
++  affinity = physical;
+   secondary = logicalId != static_cast<uint32_t> (ml_get_boot_cpu_number ());
+   if (secondary) {
+     if (!IOCPU::start (provider)) { return false; }
+     armcpu_smp_psci_rc[logicalId] = -1002;
+     armcpu_smp_step[logicalId] = 1;
+-    affinity = physical;
+     armcpu_smp_mpidr[logicalId] = physical;
+     cpuName = OSSymbol::withCStringNoCopy ("ARM architectural secondary CPU");
+     if (cpuName == nullptr) { return false; }
+     retain ();
+-    __atomic_store_n (&gPending[logicalId], this, __ATOMIC_RELEASE);
+-    if (__atomic_load_n (&gBootRegistered, __ATOMIC_ACQUIRE)) { drainPending (); }
++    // Order both publications and both observations. The boot CPU must see
++    // this nub or this nub must see the completed boot-CPU registration.
++    __atomic_store_n (&gPending[logicalId], this, __ATOMIC_SEQ_CST);
++    if (__atomic_load_n (&gBootRegistered, __ATOMIC_SEQ_CST)) { drainPending (); }
+     return true;
+   } else {
+     uint64_t bootMpidr;
+@@ -472,7 +480,7 @@
+   armcpu_registered = 1;
+   if (!bootInitialized) { initCPU (true); }
+   registerService ();
+-  __atomic_store_n (&gBootRegistered, 1U, __ATOMIC_RELEASE);
++  __atomic_store_n (&gBootRegistered, 1U, __ATOMIC_SEQ_CST);
+   drainPending ();
+   return true;
+ }
+@@ -480,7 +488,7 @@
+ void ArmCpu::drainPending (void)
+ {
+   for (unsigned id = 1; id < ARMCPU_SMP_SLOTS; id++) {
+-    ArmCpu *cpu = __atomic_exchange_n (&gPending[id], static_cast<ArmCpu *> (nullptr), __ATOMIC_ACQ_REL);
++    ArmCpu *cpu = __atomic_exchange_n (&gPending[id], static_cast<ArmCpu *> (nullptr), __ATOMIC_SEQ_CST);
+     if (cpu != nullptr) { cpu->queueRegistration (); }
+   }
+ }
+@@ -615,43 +623,60 @@
+   static_cast<ArmCpu *> (target)->interrupt ();
+ }
+ 
++static inline uint64_t acknowledgeInterrupt (void)
++{
++  uint64_t id;
++  __asm__ volatile ("mrs %0, icc_iar1_el1\n\tdsb sy" : "=r" (id) :: "memory");
++  return id;
++}
++
++static inline void completeInterrupt (uint64_t id)
++{
++  __asm__ volatile ("msr icc_eoir1_el1, %0\n\tisb" :: "r" (id) : "memory");
++}
++
++void __attribute__((noinline)) ArmCpu::handleIpi (uint64_t id)
++{
++  // GIC EOImode 0 drops priority and deactivates the IPI. Complete it
++  // before XNU drains its signal word so a peer can raise the next wakeup.
++  const uint32_t intid = static_cast<uint32_t> (id & 0xffffff);
++  if (intid != 0) {
++    write32 (gDist, 0x280 + (intid / 32) * 4, 1U << (intid % 32));
++    __asm__ volatile ("dsb sy" ::: "memory");
++  }
++  completeInterrupt (id);
++  __atomic_fetch_add (&armcpu_ipi_interrupts, 1, __ATOMIC_RELAXED);
++  __atomic_fetch_add (&armcpu_core_sgi[logicalId & 7], 1, __ATOMIC_RELAXED);
++  armcpu_irq_phase = 4;
++  if (ipi_handler != nullptr) { ipi_handler (); }
++  armcpu_irq_phase = 5;
++}
++
++static constexpr unsigned kIrqBudget = 32;
++
+ void ArmCpu::interrupt (void)
+ {
+-  unsigned drained=0;
+-  for (;;) {
+-    armcpu_irq_phase=1;
+-    uint64_t id;
+-    __asm__ volatile ("mrs %0, icc_iar1_el1" : "=r" (id));
+-    armcpu_irq_id=static_cast<uint32_t>(id & 0xffffff);
+-    if ((id & 0xffffff) >= 1020) {
+-      armcpu_irq_phase=0;
+-      if (drained > 128) { armcpu_irq_long_drains = armcpu_irq_long_drains + 1; }
+-      if (drained > armcpu_irq_drain_most) { armcpu_irq_drain_most = drained; }
+-      break;
++  unsigned drained = 0;
++  while (drained < kIrqBudget) {
++    armcpu_irq_phase = 1;
++    const uint64_t id = acknowledgeInterrupt ();
++    const uint32_t intid = static_cast<uint32_t> (id & 0xffffff);
++    armcpu_irq_id = intid;
++    if (intid >= 1020) { break; }
++    ++drained;
++    if (intid == 0 || (gSpiIpi && intid >= kIpiSpiBase && intid < kIpiSpiBase + 8)) {
++      handleIpi (id);
++      continue;
+     }
+-    // Only an interrupt that never stops coming (a level line nobody clears) is a fault: a million in one drain.
+-    ++drained;
+-    if(diagnosePower && drained>1000000)panic("ArmCpu: IRQ drain exceeds 1000000 id=%llx timer=%llu IPI=%llu",id,armcpu_timer_interrupts,armcpu_ipi_interrupts);
+-    if ((id & 0xffffff) == 27) {
++    if (intid == 27) {
+       __atomic_fetch_add (&armcpu_timer_interrupts, 1, __ATOMIC_RELAXED);
+       __atomic_fetch_add (&armcpu_core_timer[logicalId & 7], 1, __ATOMIC_RELAXED);
+       armcpu_irq_phase=2;
+       rtclock_intr (0);
+       armcpu_irq_phase=3;
+-    } else if ((id & 0xffffff) == 0) {
+-      __atomic_fetch_add (&armcpu_ipi_interrupts, 1, __ATOMIC_RELAXED);
+-      __atomic_fetch_add (&armcpu_core_sgi[logicalId & 7], 1, __ATOMIC_RELAXED);
+-      armcpu_irq_phase=4;
+-      if (ipi_handler != nullptr) { ipi_handler (); }
+-      armcpu_irq_phase=5;
+-    } else if (gSpiIpi && (id & 0xffffff) >= kIpiSpiBase && (id & 0xffffff) < kIpiSpiBase + 8) {
+-      __atomic_fetch_add (&armcpu_ipi_interrupts, 1, __ATOMIC_RELAXED);
+-      __atomic_fetch_add (&armcpu_core_sgi[logicalId & 7], 1, __ATOMIC_RELAXED);
+-      armcpu_irq_phase = 4;
+-      if (ipi_handler != nullptr) { ipi_handler (); }
+-      armcpu_irq_phase = 5;
++      // Synchronize XNU's CNTV_TVAL_EL0 write before deactivating level PPI 27.
++      __asm__ volatile ("isb" ::: "memory");
+     } else {
+-      const uint32_t intid = static_cast<uint32_t> (id & 0xffffff);
+       ArmCpuSpi *spi = nullptr;
+       const uint32_t used = __atomic_load_n (&gSpiUsed, __ATOMIC_ACQUIRE);
+       for (uint32_t slot = 0; intid >= 32 && slot < used && spi == nullptr; slot++) {
+@@ -668,9 +693,20 @@
+       } else {
+         panic ("ArmCpu: unexpected architectural IRQ %llu", id);
+       }
++      // Finish the device clear or distributor mask before a level SPI can re-pend.
++      __asm__ volatile ("dsb sy" ::: "memory");
+     }
+-    armcpu_irq_phase=6;
+-    __asm__ volatile ("msr icc_eoir1_el1, %0\n\tisb" :: "r" (id) : "memory");
++    armcpu_irq_phase = 6;
++    completeInterrupt (id);
++  }
++  // Leave remaining interrupts pending. XNU can process ASTs on exception return.
++  armcpu_irq_phase = 0;
++  if (drained == kIrqBudget) {
++    __atomic_fetch_add (&armcpu_irq_long_drains, 1, __ATOMIC_RELAXED);
++  }
++  uint32_t most = __atomic_load_n (&armcpu_irq_drain_most, __ATOMIC_RELAXED);
++  while (most < drained && !__atomic_compare_exchange_n (&armcpu_irq_drain_most, &most, drained,
++                                                         false, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+   }
+ }
+ 
+@@ -902,7 +938,8 @@
+   const unsigned mibShift = 20;
+   int n = snprintf (out, capacity,
+       "[myron compute] boot_mib=%llu vm_mib=%llu topology=%u secondary_running=%u "
+-      "cpu1_step=%u target=%x seen=%x psci=%d fail=%u timer=%u/%u ipi=%u/%u cross_to=%u/%u\n",
++      "cpu1_step=%u target=%x seen=%x psci=%d fail=%u timer=%u/%u ipi=%u/%u cross_to=%u/%u "
++      "irq_batch_max=%u full_batches=%llu\n",
+       (unsigned long long)(ml_get_booter_memory_size () >> mibShift),
+       (unsigned long long)(max_mem >> mibShift),
+       (unsigned)ml_get_topology_info ()->num_cpus,
+@@ -913,6 +950,8 @@
+       __atomic_load_n (&armcpu_core_sgi[0], __ATOMIC_RELAXED),
+       __atomic_load_n (&armcpu_core_sgi[1], __ATOMIC_RELAXED),
+       __atomic_load_n (&myron_cross_ipis[0], __ATOMIC_RELAXED),
+-      __atomic_load_n (&myron_cross_ipis[1], __ATOMIC_RELAXED));
++      __atomic_load_n (&myron_cross_ipis[1], __ATOMIC_RELAXED),
++      __atomic_load_n (&armcpu_irq_drain_most, __ATOMIC_RELAXED),
++      (unsigned long long)__atomic_load_n (&armcpu_irq_long_drains, __ATOMIC_RELAXED));
+   return n <= 0 ? 0 : ((size_t)n < capacity ? (size_t)n : capacity - 1);
+ }
+diff --git a/device/sm8850/drivers/NativeUfs/MyronBootLog.h b/device/sm8850/drivers/NativeUfs/MyronBootLog.h
+--- a/device/sm8850/drivers/NativeUfs/MyronBootLog.h
++++ b/device/sm8850/drivers/NativeUfs/MyronBootLog.h
+@@ -98,7 +98,7 @@
+       (unsigned long long)h.boot_id,h.rounds+1,h.uptime_s);
+   if(prefix<0 || prefix>=MyLogBlock) {myron_log_state=3;break;}
+ #if MYRON_ROOT_POLICY
+-  prefix += (int)myron_compute_snapshot((char *)slot + prefix, 256);
++  prefix += (int)myron_compute_snapshot((char *)slot + prefix, 384);
+   // Passive cached UFS diagnostics; no new transport access.
+   native_ufs_progress_text((char *)slot+prefix,2500);
+   prefix+=(int)strlen((char *)slot+prefix);

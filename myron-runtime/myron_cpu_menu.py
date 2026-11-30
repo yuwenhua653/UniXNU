@@ -1,4 +1,4 @@
-"""Build phone entries for normal single-core boot and dual-core diagnosis."""
+"""Build graphical dual-core and single-core entries and a dual-core boot trace."""
 import json
 import tomllib
 
@@ -29,9 +29,9 @@ def trace_entry(dual):
 
 
 def verify_cpu_menu(menu):
-    single, dual, trace, tools = menu['entry']
-    if menu['boot'] != {'timeout': 5, 'rotate': 0, 'default': SINGLE_ID}:
-        raise ValueError('Expected a five-second single-CPU default')
+    dual, single, trace, tools = menu['entry']
+    if menu['boot'] != {'timeout': 5, 'rotate': 0, 'default': DUAL_ID}:
+        raise ValueError('Expected a five-second dual-CPU default')
     if dual['id'] != DUAL_ID or dual['type'] != 'xnu' or tools.get('id') != 'myron27-tools' or tools.get('action') != 'tools':
         raise ValueError('Unexpected boot entries')
     if single != single_entry(dual) or trace != trace_entry(dual):
@@ -49,8 +49,8 @@ def add_control(text):
     if original['id'] != 'myron27-kernel' or original['type'] != 'xnu':
         raise ValueError('Missing normal root entry')
     dual = dict(original, id=DUAL_ID, title='iOS 27 - 4 GiB / 2 CPUs')
-    header = header.replace('timeout = -1', 'timeout = 5').replace('"myron27-kernel"', json.dumps(SINGLE_ID))
-    entries = [single_entry(dual), dual, trace_entry(dual)]
+    header = header.replace('timeout = -1', 'timeout = 5').replace('"myron27-kernel"', json.dumps(DUAL_ID))
+    entries = [dual, single_entry(dual), trace_entry(dual)]
     result = header + ''.join('[[entry]]\n' + ''.join(f'{key} = {json.dumps(value)}\n' for key, value in entry.items())
                               for entry in entries) + '[[entry]]\n' + tools
     verify_cpu_menu(tomllib.loads(result))

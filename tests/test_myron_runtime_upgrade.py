@@ -14,11 +14,57 @@ import unittest
 from unittest.mock import patch
 p=argparse.ArgumentParser();p.add_argument('--device',type=Path,required=True);p.add_argument('--seed',type=Path)
 a,rest=p.parse_known_args();sys.path.insert(0,str(a.device.resolve()))
+sys.path.insert(1,str(Path(__file__).resolve().parents[1]/'myron-runtime'))
+import find_data_seed_source as sources
 import staged_apps as apps
 import reuse_data_seed as seed
 import prepare_data_volume as volume
 
 class Upgrade(unittest.TestCase):
+    def test_seed_carrier_skips_expired_forks_and_unsuccessful_runs(self):
+        repo, branch = 'owner/project', 'test'
+        ref = dict(repository_id=3, head_repository_id=3, head_branch=branch, head_sha='a'*40)
+        def artifact(number, *, expired=False, **changes):
+            return dict(id=number+100, name=sources.ARTIFACT, expired=expired,
+                        workflow_run=dict(ref, id=number, **changes))
+        run = dict(status='completed', conclusion='success', event='push', path=sources.WORKFLOW,
+                   head_branch=branch, head_sha=ref['head_sha'], head_repository=dict(full_name=repo))
+        pages = [{'artifacts': [artifact(i, expired=True) for i in range(100)]},
+                 {'artifacts': [artifact(5,head_repository_id=4), artifact(4,head_branch='other'),
+                                artifact(3),artifact(2),artifact(1)]},
+                 dict(run,conclusion='failure'),dict(run,path='.github/workflows/other.yml'),run]
+        with patch.object(sources,'api',side_effect=pages) as query:
+            self.assertEqual(sources.select_source(repo,branch),
+                             dict(run_id=1,artifact_id=101,commit=ref['head_sha']))
+        endpoint = f'repos/{repo}/actions'
+        self.assertEqual([call.args[0] for call in query.call_args_list],
+                         [f'{endpoint}/artifacts?name={sources.ARTIFACT}&per_page=100&page={n}' for n in (1,2)]
+                         + [f'{endpoint}/runs/{n}' for n in (3,2,1)])
+        with patch.object(sources,'api',return_value={'artifacts': []}):
+            with self.assertRaisesRegex(ValueError,'No retained'):
+                sources.select_source(repo,branch)
+
+    def test_seed_carrier_requires_matching_producer_and_boot(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            boot, manifest, output = root/'root-startup.img', root/'deployment.json', root/'seed'
+            boot.write_bytes(b'ANDROID!'+bytes(512))
+            manifest.write_text(json.dumps({'image_reports': {boot.name: {}}}))
+            producer = dict(run_id='42', source_commit='a'*40,
+                            boot_sha256='0'*64, manifest_sha256=hashlib.sha256(manifest.read_bytes()).hexdigest())
+            def check(message):
+                (root/'producer.json').write_text(json.dumps(producer))
+                with self.assertRaisesRegex(ValueError,message):
+                    seed.extract(boot,manifest,output,run_id=42,source_commit='a'*40)
+                self.assertFalse(output.exists())
+            check('boot image identity')
+            producer['manifest_sha256'] = '0'*64
+            check('manifest digest')
+            producer['source_commit'] = 'b'*40
+            check('selected run and commit')
+            with self.assertRaisesRegex(ValueError,'Wrong retained-seed boot'):
+                seed.extract(boot,manifest,output)
+
     def test_app_capacity_refreshes_stale_mount_cache_before_copy(self):
         upstream=(Path(__file__).parent/'fixtures/myron-staged-apps-upstream.c').read_text()
         with tempfile.TemporaryDirectory() as tmp:

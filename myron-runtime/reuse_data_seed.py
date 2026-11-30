@@ -17,12 +17,32 @@ BOOT_HASHES = {'dd9676f5ff641e11f6ddbfdb3be7d48512e14cb90cf23720c196b299187e6e9d
 def require(ok, message):
     if not ok: raise ValueError(message)
 
-def extract(boot, manifest, output):
-    """Read only a pinned old boot. No reliance on ZIP names or current branch."""
+def extract(boot, manifest, output, *, run_id=None, source_commit=None):
+    """Accept an original pinned boot or a native package bound to the selected CI run."""
     raw=Path(boot).read_bytes()
-    require(hashlib.sha256(raw).hexdigest() in BOOT_HASHES, 'Wrong retained-seed boot image')
-    d=json.loads(Path(manifest).read_text())
+    boot_hash = hashlib.sha256(raw).hexdigest()
+    from_ci = run_id is not None or source_commit is not None
+    if not from_ci:
+        require(boot_hash in BOOT_HASHES, 'Wrong retained-seed boot image')
+    manifest = Path(manifest)
+    manifest_bytes = manifest.read_bytes()
+    d = json.loads(manifest_bytes)
     r=d['image_reports']['root-startup.img']
+    if from_ci:
+        require(run_id and source_commit, 'Both the source run and commit are required')
+        producer = json.loads(manifest.with_name('producer.json').read_bytes())
+        require(producer['run_id'] == str(run_id) and producer['source_commit'] == source_commit,
+                'Native producer does not match the selected run and commit')
+        require(producer['manifest_sha256'] == hashlib.sha256(manifest_bytes).hexdigest(),
+                'Native deployment manifest digest mismatch')
+        require(producer['boot_sha256'] == boot_hash == r['sha256'] and
+                d['files']['root-startup.img'] == dict(bytes=len(raw), sha256=boot_hash),
+                'Native boot image identity mismatch')
+        require(d['device'] == 'myron' and d['partition'] == 'unixnu' and d['device_bound'] is True
+                and r['android_header_version'] == 4 and raw.startswith(b'ANDROID!')
+                and 0 < r['fat_offset'] <= len(raw) - 512, 'Unexpected native boot format or target')
+        require(r['embedded_files']['EFI/UniXNU/Payloads/scratch-data.img'] == TRANSPORT,
+                'Native manifest declares a different retained Data seed')
     f=raw[r['fat_offset']:]
     require(hashlib.sha256(f).hexdigest()==r['payload_sha256'], 'FAT payload mismatch')
     u16=lambda o:struct.unpack_from('<H',f,o)[0]
@@ -95,5 +115,6 @@ if __name__=='__main__':
     import argparse
     p=argparse.ArgumentParser();p.add_argument('--boot',type=Path,required=True)
     p.add_argument('--manifest',type=Path,required=True);p.add_argument('--out',type=Path,required=True)
-    a=p.parse_args();extract(a.boot,a.manifest,a.out)
+    p.add_argument('--run-id',type=int);p.add_argument('--source-commit')
+    a=p.parse_args();extract(a.boot,a.manifest,a.out,run_id=a.run_id,source_commit=a.source_commit)
     print('PASS: retained Data seed '+TRANSPORT)

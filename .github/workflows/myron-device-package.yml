@@ -344,15 +344,27 @@ jobs:
         with:
           name: myron-a840-firmware-inputs
           path: ${{ runner.temp }}/gpu-firmware
+      - name: Select a live native package containing the retained Data seed
+        id: retained-source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 myron-runtime/find_data_seed_source.py
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: myron-ios27-native-continuous-input
-          run-id: 45074791666
+          artifact-ids: ${{ steps.retained-source.outputs.artifact_id }}
+          run-id: ${{ steps.retained-source.outputs.run_id }}
+          merge-multiple: true
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/retained-data-source
       - name: Retain the exact installed persistent Data seed
+        env:
+          SOURCE_RUN: ${{ steps.retained-source.outputs.run_id }}
+          SOURCE_COMMIT: ${{ steps.retained-source.outputs.commit }}
         run: |
-          python3 myron-runtime/reuse_data_seed.py --boot "$RUNNER_TEMP/retained-data-source/root-startup.img" --manifest "$RUNNER_TEMP/retained-data-source/deployment.json" --out "$RUNNER_TEMP/retained-data.dbr"
+          source_dir="$RUNNER_TEMP/retained-data-source"
+          python3 myron-runtime/reuse_data_seed.py --boot "$source_dir/root-startup.img" \
+            --manifest "$source_dir/deployment.json" --run-id "$SOURCE_RUN" \
+            --source-commit "$SOURCE_COMMIT" --out "$RUNNER_TEMP/retained-data.dbr"
       - name: Check authenticated public-header access before build setup
         env:
           GITHUB_TOKEN: ${{ github.token }}

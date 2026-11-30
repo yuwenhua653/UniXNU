@@ -93,10 +93,15 @@ guide='myron iOS27 连续启动版\n\n' + notes + '''复用已安装的 unixnu�
 任何校验失败均保留错误日志，不修改 state 绕过检查。
 本包不重分区、不切槽，不创建替代 Android 备份。
 '''
-if 'myron-boot-trace=1' in handoff['kernel_args'].split():
-    guide=guide.replace('正常启动自动进入 iOS，黑底苹果标志应保持到系统提交首帧。',
-        '菜单倒数 5 秒后自动用 4 GiB 双核启动。第二项为相同镜像、相同 Data 的 4 GiB 单核对照。'
+text_trace = 'myron-boot-trace=1' in handoff['kernel_args'].split()
+if r.get('cpu_control_menu', text_trace):
+    menu_note = '菜单倒数 5 秒后自动用 4 GiB 双核启动。'
+    if not text_trace:
+        menu_note += '启动时显示苹果标志，随后由系统接管屏幕。'
+    guide=guide.replace('正常启动自动进入 iOS，黑底苹果标志应保持到系统提交首帧。', menu_note +
+        '第二项为相同镜像、相同 Data 的 4 GiB 单核对照。'
         '要选第二项，倒数时短按并松开音量加切换，再按住音量加约 1 秒后松开确认。')
+if text_trace:
     guide=guide.replace('若一直停在苹果标志，直接进入已有 recovery 采集启动日志。',
         '若停住，先拍下整个屏幕的阶段码、RAM 字样或内核末行，再进 recovery 采集日志。'
         '双核停住时可重新启动同一镜像选单核，分别注明两次最后画面。')

@@ -10,7 +10,7 @@ import unittest
 
 
 REPO = Path(__file__).resolve().parents[1]
-ARGS = 'serial=3 cpus=2 sheng-smp=1 armcpu-self-ipi=1 boot-progress=3 myron-boot-trace=1 myron-data-grow=16'
+ARGS = 'serial=3 cpus=2 sheng-smp=1 armcpu-self-ipi=1 boot-progress=3 myron-data-grow=16'
 ROOT_MENU = f'''version = 1
 [boot]
 timeout = -1
@@ -45,12 +45,16 @@ class BootMenuStagingTests(unittest.TestCase):
                     spec = importlib.util.spec_from_file_location('staged_cpu_menu', staged)
                     module = importlib.util.module_from_spec(spec)
                     spec.loader.exec_module(module)
+                    for bad in ('boot-progress=2', 'boot-progress=3 -v', 'boot-progress=2 boot-progress=3',
+                                'boot-progress=3 myron-boot-trace=1'):
+                        with self.subTest(args=bad), self.assertRaises(ValueError):
+                            module.add_control(ROOT_MENU.replace('boot-progress=3', bad))
                     menu = tomllib.loads(module.add_control(ROOT_MENU))
                     module.verify_cpu_menu(menu)
                     dual, single, tools = menu['entry']
                     self.assertEqual(menu['boot'], dict(timeout=5, default=dual['id'], rotate=0))
                     self.assertEqual(dual['args'], ARGS)
-                    self.assertEqual(single['args'], 'serial=3 cpus=1 boot-progress=3 myron-boot-trace=1 myron-data-grow=16')
+                    self.assertEqual(single['args'], 'serial=3 cpus=1 boot-progress=3 myron-data-grow=16')
                     self.assertEqual((single['path'], single['initrd']), (dual['path'], dual['initrd']))
                     self.assertEqual(tools['action'], 'tools')
 

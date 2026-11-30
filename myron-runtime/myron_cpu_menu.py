@@ -8,7 +8,10 @@ CONTROL_ID = 'myron27-single-cpu'
 
 def control_args(line):
     args = line.split()
-    if any(args.count(arg) != 1 for arg in (*DUAL_ARGS, 'myron-boot-trace=1')):
+    progress = [arg for arg in args if arg.startswith('boot-progress=')]
+    if progress != ['boot-progress=3'] or '-v' in args or any(arg.startswith('myron-boot-trace=') for arg in args):
+        raise ValueError('Normal CPU menu entries use graphical boot')
+    if any(args.count(arg) != 1 for arg in DUAL_ARGS):
         raise ValueError('Incomplete dual-CPU boot arguments')
     return ' '.join('cpus=1' if arg == 'cpus=2' else arg for arg in args if arg not in DUAL_ARGS[1:])
 

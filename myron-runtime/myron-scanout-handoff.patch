@@ -1,0 +1,253 @@
+--- a/device/myron27/package/MyronBootProgress.c
++++ b/device/myron27/package/MyronBootProgress.c
+@@ -36,8 +36,10 @@
+ // Keep boot_progress_active() true after handoff so video/serial hooks continue
+ // consuming text here rather than falling back to another framebuffer writer.
+ static unsigned scanout_state;
++static unsigned logo_writer;
+ volatile uint64_t myron_scanout_prepare_calls, myron_scanout_cancel_calls;
+ volatile int myron_scanout_release_status;
++static uint64_t scanout_writer_waits, scanout_release_calls;
+ static uint64_t frequency, epoch;
+ volatile uint64_t myron_boot_progress_irqs;
+ volatile uint64_t myron_last_user_abort_esr, myron_last_user_abort_far;
+@@ -496,38 +498,50 @@
+ int boot_progress_active(void) { return enabled; }
+ int myron_boot_progress_prepare_scanout(void) {
+  if(!enabled || __atomic_load_n(&panic_claimed,__ATOMIC_ACQUIRE))return 0; // Do not release a panic display.
+- ++myron_scanout_prepare_calls;
++ __atomic_fetch_add(&myron_scanout_prepare_calls,1,__ATOMIC_RELAXED);
+  unsigned expected=0;
+  (void)__atomic_compare_exchange_n(&scanout_state,&expected,1,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
+  if(expected==2)return 1;
+  if(expected==3)return 0;
+- if(__atomic_exchange_n(&busy,1,__ATOMIC_ACQUIRE))return 0;
+- if(__atomic_exchange_n(&irq_busy,1,__ATOMIC_ACQUIRE)) {
+-  __atomic_store_n(&busy,0,__ATOMIC_RELEASE);return 0;
+- }
+- __atomic_store_n(&scanout_state,3,__ATOMIC_RELEASE);
+- // The native console has separate text/progress locks. Its release operation
+- // disables those writers too; recursive boot-progress output simply drops
+- // while busy is held. Never acknowledge before this operation returns.
+- myron_scanout_release_status=PE_initialize_console(NULL,kPEReleaseScreen);
+- if(myron_scanout_release_status) {
+-  __atomic_store_n(&scanout_state,1,__ATOMIC_RELEASE);
+-  __atomic_store_n(&irq_busy,0,__ATOMIC_RELEASE);
+-  __atomic_store_n(&busy,0,__ATOMIC_RELEASE);return 0;
+- }
+- // Owning busy proves the previous console writer has completed. All future
+- // bind/draw paths observe state 2 before issuing any framebuffer store.
+- __atomic_store_n(&scanout_state,2,__ATOMIC_RELEASE);
+- __atomic_store_n(&irq_busy,0,__ATOMIC_RELEASE);
+- __atomic_store_n(&busy,0,__ATOMIC_RELEASE);
+- return 1;
++ // In graphical mode only boot_progress_bind writes pixels. Console capture
++ // and IRQ accounting can continue while the native screen is released.
++ unsigned *writer=display.graphical ? &logo_writer : &busy;
++ if(__atomic_exchange_n(writer,1,__ATOMIC_ACQUIRE)) {
++  __atomic_fetch_add(&scanout_writer_waits,1,__ATOMIC_RELAXED);return 0;
++ }
++ if(!display.graphical && __atomic_exchange_n(&irq_busy,1,__ATOMIC_ACQUIRE)) {
++  __atomic_store_n(writer,0,__ATOMIC_RELEASE);return 0;
++ }
++ expected=1;
++ int ready=0;
++ if(__atomic_compare_exchange_n(&scanout_state,&expected,3,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)) {
++  if(!__atomic_load_n(&panic_claimed,__ATOMIC_ACQUIRE)) {
++   __atomic_fetch_add(&scanout_release_calls,1,__ATOMIC_RELAXED);
++   myron_scanout_release_status=PE_initialize_console(NULL,kPEReleaseScreen);
++   ready=(myron_scanout_release_status==0);
++  }
++  __atomic_store_n(&scanout_state,ready?2:1,__ATOMIC_RELEASE);
++ } else {
++  ready=(expected==2);
++ }
++ if(!display.graphical)__atomic_store_n(&irq_busy,0,__ATOMIC_RELEASE);
++ __atomic_store_n(writer,0,__ATOMIC_RELEASE);
++ return ready;
+ }
+ void myron_boot_progress_cancel_scanout(void) {
+- ++myron_scanout_cancel_calls;
+  unsigned expected=1;
+  // Cancel only a pending transition. Once acknowledged, never let a timeout
+  // or late cancellation resume text writes over userspace frames.
+- (void)__atomic_compare_exchange_n(&scanout_state,&expected,0,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
++ if(__atomic_compare_exchange_n(&scanout_state,&expected,0,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))
++  __atomic_fetch_add(&myron_scanout_cancel_calls,1,__ATOMIC_RELAXED);
++}
++static void draw_graphical_boot_logo(void) {
++ if(__atomic_exchange_n(&logo_writer,1,__ATOMIC_ACQUIRE))return;
++ // The display may have acquired the GOP since bind checked ownership.
++ if(!__atomic_load_n(&scanout_state,__ATOMIC_ACQUIRE))
++  myron_draw_boot_logo((volatile unsigned int *)display.frame,(uint64_t)display.stride*display.height,
++                       display.width,display.height,display.stride);
++ __atomic_store_n(&logo_writer,0,__ATOMIC_RELEASE);
+ }
+ void boot_progress_bind(uintptr_t base,unsigned w,unsigned h,unsigned stride,unsigned depth) {
+  if(!enabled || __atomic_exchange_n(&busy,1,__ATOMIC_ACQUIRE))return;
+@@ -542,7 +556,7 @@
+   memset(display.previous,0,sizeof display.previous);memset(display.colors,0,sizeof display.colors);
+   display.bound=1;
+   if (display.graphical)
+-   myron_draw_boot_logo((volatile unsigned int *)base,(uint64_t)stride*h,w,h,stride);
++   draw_graphical_boot_logo();
+   else { bp_clear(&display); draw(); }
+   ++myron_console_bind_count;
+  }
+--- a/device/myron27/package/MyronLogSnapshot.h
++++ b/device/myron27/package/MyronLogSnapshot.h
+@@ -62,8 +62,11 @@
+  }
+  log_number(out,cap,&at,"scanout_enabled=",enabled);
+  log_number(out,cap,&at,"scanout_state=",__atomic_load_n(&scanout_state,__ATOMIC_ACQUIRE));
+- log_number(out,cap,&at,"scanout_prepare_calls=",myron_scanout_prepare_calls);
+- log_number(out,cap,&at,"scanout_cancel_calls=",myron_scanout_cancel_calls);
++ log_number(out,cap,&at,"scanout_graphical=",display.graphical);
++ log_number(out,cap,&at,"scanout_prepare_calls=",__atomic_load_n(&myron_scanout_prepare_calls,__ATOMIC_RELAXED));
++ log_number(out,cap,&at,"scanout_writer_waits=",__atomic_load_n(&scanout_writer_waits,__ATOMIC_RELAXED));
++ log_number(out,cap,&at,"scanout_cancel_calls=",__atomic_load_n(&myron_scanout_cancel_calls,__ATOMIC_RELAXED));
++ log_number(out,cap,&at,"scanout_release_calls=",__atomic_load_n(&scanout_release_calls,__ATOMIC_RELAXED));
+  log_number(out,cap,&at,"scanout_release_status=",(uint32_t)myron_scanout_release_status);
+  log_number(out,cap,&at,"first_reboot=",__atomic_load_n(&reboot_first,__ATOMIC_ACQUIRE));
+  for(unsigned i=0;i<4;++i)if(__atomic_load_n(&reboot_ready[i],__ATOMIC_ACQUIRE)) {
+--- a/device/myron27/display/MyronDisplayProbe.cpp
++++ b/device/myron27/display/MyronDisplayProbe.cpp
+@@ -98,15 +98,19 @@
+ }
+ 
+ // Functional hand-off: never acknowledge while the boot console still writes.
+-extern "C" bool native_legacy_prepare_scanout(void) {
++static bool acquire_console(bool workLoopRetry) {
+     if(ml_at_interrupt_context()){handoffObservation=1;return false;}
+     if(!ml_get_interrupts_enabled()){handoffObservation=2;return false;}
+     for(unsigned attempt=0;attempt<32;++attempt) {
+         if(myron_boot_progress_prepare_scanout()){handoffObservation=4;return true;}
++        // The refresh timer will revisit this queue head even with no vsync client.
++        if(workLoopRetry){handoffObservation=5;return false;}
+         IOSleep(1);
+     }
+     handoffObservation=3;myron_boot_progress_cancel_scanout();return false;
+ }
++extern "C" bool native_legacy_prepare_scanout(void) {return acquire_console(false);}
++extern "C" bool native_legacy_try_scanout(void) {return acquire_console(true);}
+ extern "C" bool native_legacy_gop_mapping_observed(IOService *,IOMemoryMap *map,uint32_t w,uint32_t h) {
+     bool ok=map && geometry(handoff) && map->getVirtualAddress() &&
+         map->getPhysicalAddress()==handoff.v_baseAddr && map->getLength()==handoff.v_rowBytes*handoff.v_height &&
+--- a/device/myron27/display/NativeLegacyDisplay.cpp
++++ b/device/myron27/display/NativeLegacyDisplay.cpp
+@@ -43,6 +43,8 @@
+ // The surface of a rejected swap, as the validator read it: width, height, format, planes, stride, allocation, descriptor length.
+ extern "C" void native_legacy_surface_rejected(uint64_t,uint64_t,uint32_t,uint32_t,uint64_t,uint64_t,uint64_t);
+ extern "C" bool native_legacy_prepare_scanout(void);
++extern "C" bool native_legacy_try_scanout(void);
++extern "C" void myron_boot_progress_cancel_scanout(void);
+ extern "C" void native_legacy_transfer_observed(IOReturn,const void *,uint64_t);
+ extern "C" void native_legacy_copy_timing_observed(uint64_t ticks,uint64_t bytes);
+ extern "C" void myron_display_mapping_observed(unsigned);
+@@ -274,6 +276,12 @@
+     uint64_t vsyncInterval=0,vsyncNext=0;
+     unsigned vsyncHz=0;
+     bool vsyncArmed=false;
++    bool handoffPending=false;
++    bool prepareScanout() {
++        const bool ready=vsyncArmed ? native_legacy_try_scanout() : native_legacy_prepare_scanout();
++        handoffPending=!ready && vsyncArmed;
++        return ready;
++    }
+     // Direct scanout state, used on the work loop only. DPU 9.2 inside the MDP block (0xae01000): VIG 0 and 1 at 0x4000 and 0x6000 (source
+     // address 0 at +0x14, stride 0 at +0x24; VIG 1 takes the right half through its own source x), CTL 0 at 0x15000 (flush at +0x18, VIG 0
+     // and 1 are bits 0 and 1). i562: a flush of the two pipes latched within 5.4 ms with no start (the panel refreshes by itself).
+@@ -450,7 +458,7 @@
+         const void *head=nullptr;memcpy(&head,reinterpret_cast<const unsigned char *>(this)+kLegacyVsyncClients,sizeof(head));return head;
+     }
+     // Discover late subscriptions on the family work loop even before the first swap.
+-    // Idle polls produce no notifications and never submit or retire a frame.
++    // An idle tick can retry a previously validated frame while waiting for the first subscriber.
+     void armVsync() {
+         if(!vsyncTimer || vsyncArmed)return;
+         vsyncNext=mach_absolute_time()+vsyncInterval;
+@@ -466,14 +474,20 @@
+             vsyncArmed=vsyncTimer->setTimeoutMS(250)==kIOReturnSuccess;
+             // Resume the normal cadence from the first tick with a subscriber.
+             vsyncNext=0;
+-            return;
+-        }
+-        const uint64_t now=mach_absolute_time();
+-        native_legacy_vsync_notify(this,now,mach_continuous_time(),vsyncInterval);
+-        native_legacy_vsync_observed(1,vsyncHz);
+-        vsyncNext=vsyncNext ? vsyncNext+vsyncInterval : now+vsyncInterval;
+-        if(vsyncNext<=now){vsyncNext=now+vsyncInterval;native_legacy_vsync_observed(3,vsyncHz);}
+-        vsyncArmed=vsyncTimer->wakeAtTime(vsyncNext)==kIOReturnSuccess;
++        } else {
++            const uint64_t now=mach_absolute_time();
++            native_legacy_vsync_notify(this,now,mach_continuous_time(),vsyncInterval);
++            native_legacy_vsync_observed(1,vsyncHz);
++            vsyncNext=vsyncNext ? vsyncNext+vsyncInterval : now+vsyncInterval;
++            if(vsyncNext<=now){vsyncNext=now+vsyncInterval;native_legacy_vsync_observed(3,vsyncHz);}
++            vsyncArmed=vsyncTimer->wakeAtTime(vsyncNext)==kIOReturnSuccess;
++        }
++        if(handoffPending) {
++            handoffPending=false;
++            // Re-read and validate the current head; a timed-out request can disappear.
++            kickSwapQueue();
++            if(!handoffPending)myron_boot_progress_cancel_scanout();
++        }
+     }
+     void startVsync() {
+         unsigned hz=native_legacy_refresh_hz();
+@@ -491,6 +505,10 @@
+         },this);
+     }
+     void stopVsync() {
++        if(handoffPending) {
++            handoffPending=false;
++            myron_boot_progress_cancel_scanout();
++        }
+         if(!vsyncTimer)return;
+         vsyncTimer->disable();vsyncTimer->cancelTimeout();
+         if(IOWorkLoop *loop=getWorkLoop())loop->removeEventSource(vsyncTimer);
+@@ -683,7 +701,7 @@
+                !native_legacy_surface_bounds(bw,bh,blank.v_rowBytes,bootMapping->getLength(),bootMapping->getLength())) {
+                 myron_display_not_ready(1);native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;
+             }
+-            if(!native_legacy_prepare_scanout()) {myron_display_not_ready(2);native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}
++            if(!prepareScanout()) {myron_display_not_ready(2);native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}
+             directToBoot();
+             myron_display_copy_path_observed(0);
+             uint64_t copyStart;__asm__ volatile("isb\n\tmrs %0, cntpct_el0":"=r"(copyStart));
+@@ -725,7 +743,7 @@
+         // The diagnostic renderer repaints the page over the scanout until it is told the system owns the display; the GPU path needs that as much
+         // as the CPU copy (int-093: accepted swaps were GPU-copied under a page that kept drawing).
+         if(!gpuBypass) {
+-            if(!native_legacy_prepare_scanout()) {myron_display_not_ready(4);native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}
++            if(!prepareScanout()) {myron_display_not_ready(4);native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}
+         }
+         // Producer completion precedes all CPU reads, scaling and direct scanout.
+         // The original request validation, queue head and retirement gates remain.
+@@ -734,7 +752,7 @@
+             IOMemoryMap *map=memory->map(kIOMapAnywhere|kIOMapReadOnly|kIOMapCopybackCache);
+             const uint8_t *table=halfFormat?halfTable():nullptr;
+             if(!map || !map->getVirtualAddress() || map->getLength()<allocation || allocation>UINT32_MAX ||
+-               (halfFormat && !table) || (gpuBypass && !native_legacy_prepare_scanout())) {
++               (halfFormat && !table) || (gpuBypass && !prepareScanout())) {
+                 OSSafeReleaseNULL(map);myron_display_not_ready(5);native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;
+             }
+             flush_dcache64((addr64_t)map->getVirtualAddress(),(unsigned)allocation,false);
+@@ -801,7 +819,7 @@
+         }
+         flush_dcache64((addr64_t)source->getVirtualAddress(),(unsigned)source->getLength(),false);
+         if(half) {
+-            if(!native_legacy_prepare_scanout()) {OSSafeReleaseNULL(source);myron_display_not_ready(6);native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}
++            if(!prepareScanout()) {OSSafeReleaseNULL(source);myron_display_not_ready(6);native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}
+             uint64_t copyStart;__asm__ volatile("isb\n\tmrs %0, cntpct_el0":"=r"(copyStart));
+             myron_display_copy_path_observed(2);
+             if(!convertHalfRows(reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),bootMapping->getLength(),video.v_rowBytes,
+@@ -820,7 +838,7 @@
+             source->getLength(),sourceStride,width,height)) {
+             OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnBadArgument,request,0);return;
+         }
+-        if(!native_legacy_prepare_scanout()) {
++        if(!prepareScanout()) {
+             OSSafeReleaseNULL(source);myron_display_not_ready(7);native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;
+         }
+         uint64_t copyStart;__asm__ volatile("isb\n\tmrs %0, cntpct_el0":"=r"(copyStart));

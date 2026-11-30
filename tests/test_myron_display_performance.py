@@ -27,7 +27,7 @@ assert source.count('native_legacy_copy_timing_observed(copyEnd-copyStart,')==4
 assert source.count('myron_display_not_ready(')==8
 for site in range(1,8):
     assert source.count(f'myron_display_not_ready({site});native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;')==1
-begin=probe.index('extern "C" bool native_legacy_prepare_scanout(')
+begin=probe.index('static bool acquire_console(')
 handoff=probe[begin:probe.index('extern "C" bool native_legacy_gop_mapping_observed',begin)]
 fixture=r'''
 #include <cstdint>
@@ -90,6 +90,10 @@ int main(){
  interrupts=true;assert(!native_legacy_prepare_scanout()&&handoffObservation==3);
  assert(prepares==32&&sleeps==32&&cancels==1);
  prepares=sleeps=0;succeedAt=3;
+ assert(!native_legacy_try_scanout() && handoffObservation==5 && prepares==1 && !sleeps && cancels==1);
+ assert(!native_legacy_try_scanout() && handoffObservation==5 && prepares==2 && !sleeps);
+ assert(native_legacy_try_scanout() && handoffObservation==4 && prepares==3 && !sleeps);
+ prepares=sleeps=0;
  assert(native_legacy_prepare_scanout()&&handoffObservation==4&&prepares==3&&sleeps==2&&cancels==1);
  puts("PASS generated GOP mapping fallback, original MMIO mapping, four copy paths, timing and snapshot bounds");
 }

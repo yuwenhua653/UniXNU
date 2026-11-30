@@ -258,12 +258,21 @@ int main() {
 
 
 def check_refresh(source, compiler, output):
-    methods='\n'.join(method(source, signature) for signature in ('void armVsync()', 'void vsyncTick()'))
+    methods='\n'.join(method(source, signature) for signature in ('void armVsync()', 'void vsyncTick()', 'bool prepareScanout()'))
     program=r'''
 #include <cassert>
 #include <cstdint>
 static uint64_t now=100;
-static unsigned sent=0, idle=0;
+static unsigned sent=0, idle=0, tries=0, releases=0, fallback=0, cancels=0;
+static bool writerBusy=true, consolePending=false;
+static bool native_legacy_try_scanout() {
+    ++tries;
+    consolePending=writerBusy;
+    if(!writerBusy)++releases;
+    return !writerBusy;
+}
+static bool native_legacy_prepare_scanout() { ++fallback;return !writerBusy; }
+static void myron_boot_progress_cancel_scanout() { if(consolePending) {consolePending=false;++cancels;} }
 static uint64_t mach_absolute_time(){return now;}
 static uint64_t mach_continuous_time(){return now+10;}
 static void native_legacy_vsync_observed(unsigned event,unsigned hz){assert(hz==60);if(event==2)++idle;}
@@ -279,6 +288,9 @@ struct Timer {
 };
 struct Display {
     Timer *vsyncTimer; bool vsyncArmed=false,subscribed=false;
+    bool handoffPending=false, validHead=false;
+    unsigned copies=0;
+    void kickSwapQueue() { armVsync();if(validHead && prepareScanout())++copies; }
     uint64_t vsyncInterval=16,vsyncNext=0; unsigned vsyncHz=60;
     bool vsyncWanted() const {return subscribed;}
     METHODS
@@ -294,7 +306,20 @@ int main(){
     now=750;display.vsyncTick();assert(sent==4 && timer.deadline==766);
     timer.err=1;now=766;display.subscribed=false;display.vsyncTick();assert(!display.vsyncArmed);
     timer.err=0;display.armVsync();assert(display.vsyncArmed);
+    // Replay the three accepted submissions and the idle work loop from the phone.
+    display.validHead=true;
+    for(unsigned i=0;i<3;i++)display.kickSwapQueue();
+    assert(tries==3 && display.handoffPending && !display.copies && sent==4);
+    now=timer.deadline;display.vsyncTick();
+    assert(tries==4 && display.handoffPending && !display.copies);
+    writerBusy=false;now=timer.deadline;display.vsyncTick();
+    assert(display.copies==1 && releases==1 && !display.handoffPending && !consolePending && !cancels);
+    now=timer.deadline;display.vsyncTick();assert(display.copies==1 && tries==5 && sent==4);
+    writerBusy=true;display.kickSwapQueue();display.validHead=false;
+    now=timer.deadline;display.vsyncTick();
+    assert(!display.handoffPending && cancels==1 && display.copies==1);
     display.vsyncTimer=nullptr;display.vsyncTick();assert(sent==4 && !display.vsyncArmed);
+    assert(!display.prepareScanout() && fallback==1 && !display.handoffPending);
 }
 '''.replace('METHODS',methods)
     cpp=output/'refresh.cpp';exe=output/'refresh'

@@ -2,15 +2,7 @@ diff --git a/device/myron27/build_payload.py b/device/myron27/build_payload.py
 index 6706ecc..a1bc67d 100644
 --- a/device/myron27/build_payload.py
 +++ b/device/myron27/build_payload.py
-@@ -63,6 +63,7 @@ if a.root_bundle:
-     if a.dyld_startup_probe:
-         arguments.remove('-v')
-         arguments[arguments.index('boot-progress=2')] = 'boot-progress=3'
-+        arguments.append('myron-boot-trace=1')
-     line = check_args(arguments + assets['required_boot_arguments'])
- old = parse(reference)
- seed = struct.unpack('<Q', old['/device-tree/chosen']['unique-chip-id'])[0]
-@@ -103,9 +104,8 @@ if assets:
+@@ -103,9 +103,8 @@ if assets:
      text=text.replace('path = "Payloads/kernel.macho"\n',
                        'path = "Payloads/kernel.macho"\ninitrd = "Payloads/scratch-data.img"\n')
      if a.dyld_startup_probe:

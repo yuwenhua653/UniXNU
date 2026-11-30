@@ -126,8 +126,24 @@ static int test_graphical_boot(void) {
  assert(myron_boot_console_write("graphics log",12,1));
  test_clock+=1000;boot_progress_irq(0xabc,0,0);
  assert(myron_boot_progress_state.history_count>=2 && !memcmp(fb,saved,bytes));
- assert(myron_boot_progress_prepare_scanout() && release_calls==1);
- fb[0]=0x123456;boot_progress_stage("compositor owns display");
+ // A real logo writer must drain. Log and IRQ activity alone cannot own a graphical framebuffer.
+ logo_writer=1;
+ assert(!myron_boot_progress_prepare_scanout() && scanout_state==1 && !release_calls);
+ logo_writer=0;
+ myron_boot_progress_cancel_scanout();
+ assert(!scanout_state && myron_scanout_cancel_calls==1);
+ release_result=-1;
+ assert(!myron_boot_progress_prepare_scanout() && scanout_state==1 && release_calls==1);
+ myron_boot_progress_cancel_scanout();
+ release_result=0;
+ busy=irq_busy=1;
+ assert(myron_boot_progress_prepare_scanout() && release_calls==2 && scanout_state==2);
+ assert(busy && irq_busy && !logo_writer && scanout_writer_waits==1 && scanout_release_calls==2);
+ busy=irq_busy=0;
+ fb[0]=0x123456;
+ draw_graphical_boot_logo();
+ myron_boot_progress_cancel_scanout();assert(scanout_state==2 && myron_scanout_cancel_calls==2);
+ boot_progress_stage("compositor owns display");
  assert(fb[0]==0x123456 && !memcmp(fb+1,saved+1,bytes-4));
  free(saved);free(fb);
  puts("PASS graphical logo pixels, row padding, console capture and scanout handoff");return 0;

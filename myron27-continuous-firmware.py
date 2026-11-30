@@ -133,11 +133,15 @@ need(b'MYRON iOS27 - CONTINUOUS XNU BOOT' in kernel,'Wrong final recorder implem
 menu=tomllib.loads(read('unixnu.toml').decode());entries=[e for e in menu['entry'] if e['id']==menu['boot']['default']]
 need(len(entries)==1, 'Menu has no unique default')
 args = entries[0]['args'].split()
-if 'myron-boot-trace=1' in args:
+cpu_menu = any(entry.get('id') == 'myron27-single-cpu' for entry in menu['entry'])
+if cpu_menu:
+    if not a.source_repo:
+        need(b'scanout_writer_waits=' in kernel and b'scanout_release_calls=' in kernel,
+             'Final kernel is missing graphical scanout handoff counters')
     from myron_cpu_menu import verify_cpu_menu
     verify_cpu_menu(menu)
 else:
-    need(a.source_repo or 'boot-progress=3' not in args, 'CPU selection menu is missing')
+    need(a.source_repo is not None and 'myron-boot-trace=1' not in args, 'CPU selection menu is missing')
     need(menu['boot']['timeout']==(0 if 'boot-progress=3' in args else -1) and menu['boot']['rotate']==0,'Menu timeout differs from the selected boot mode')
 e=entries[0]
 need(e['type']=='xnu' and e['path']=='Payloads/kernel.macho' and e['initrd']=='Payloads/scratch-data.img','Unexpected boot entry')
@@ -215,7 +219,7 @@ report=dict(result='passed',kind='continuous-xnu-source-boot',producer=producer,
     chosen_display_mode=gop_mode,home_button_type=int.from_bytes(buttons['home-button-type'],'little') if 'home-button-type' in buttons else None,
     display_definitions=display_definitions,display_arguments=sorted(DISPLAY_ARGUMENTS),display_runtime_qualified=False,
     required_symbols=sorted(required),buffer_trace_definitions=buffer_definitions,exit_trace_definitions=exit_trace_definitions,lockdown_state_definitions=lockdown_state_definitions,kernel_sha256=sha(kernel),firmware_verification=fv,root_handoff=host,
-    boot_sha256=sha(image),elapsed_seconds=round(time.monotonic()-start,1),root_install_reusable=True,phone_tested=False,desktop_reached=False)
+    cpu_control_menu=cpu_menu,boot_sha256=sha(image),elapsed_seconds=round(time.monotonic()-start,1),root_install_reusable=True,phone_tested=False,desktop_reached=False)
 save(a.output/'continuous-report.json',report)
 m=copy.deepcopy(m);m['files']['root-startup.img']=dict(bytes=len(image),sha256=sha(image))
 r=m['image_reports']['root-startup.img'];r.update(sha256=sha(image),fd_sha256=sha(fd),firmware_report_sha256=sha((a.output/'continuous-report.json').read_bytes()),firmware_report_scope='continuous-xnu-linux-firmware')

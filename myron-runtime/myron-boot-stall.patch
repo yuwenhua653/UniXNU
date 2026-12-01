@@ -198,3 +198,22 @@ index 5b61573..1ee033c 100644
      return text
  
  
+diff --git a/device/myron27/tests/check_boot_payload.py b/device/myron27/tests/check_boot_payload.py
+--- a/device/myron27/tests/check_boot_payload.py
++++ b/device/myron27/tests/check_boot_payload.py
+@@ -45,12 +45,11 @@
+ report=json.loads((a.out/'payload/payload.json').read_text());assets=report['boot_assets']
+ fat=a.out/'payload/payload.img'
+ def read(relative):return subprocess.check_output(['mtype','-i',str(fat),'::/EFI/UniXNU/'+relative])
+-menu=tomllib.loads(read('unixnu.toml').decode());entry=menu['entry'][0]
+-assert ('myron27-dyld-startup=1' in entry['args'].split()) == a.dyld_startup_probe
++from myron_cpu_menu import verify_root_menu
++menu=tomllib.loads(read('unixnu.toml').decode())
++entry = verify_root_menu(menu, report['kernel_args'], startup_probe=a.dyld_startup_probe)
+ assert assets['dyld_startup_probe_enabled'] == a.dyld_startup_probe
+ assert not assets['dyld_startup_default_enabled'] and not assets['dyld_startup_activation_qualified']
+-assert menu['boot']['default']==entry['id']
+-assert ('EXPERIMENTAL' in entry['title']) == a.dyld_startup_probe
+ assert entry['initrd']==assets['initrd'] and all(arg in entry['args'].split() for arg in assets['required_boot_arguments'])
+ assert hashlib.sha256(read(entry['initrd'])).hexdigest()==assets['data_sha256']
+ assert hashlib.sha256(read('Payloads/kernel.macho.trustcache')).hexdigest()==assets['trust_bundle_sha256']

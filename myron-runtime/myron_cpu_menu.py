@@ -40,6 +40,27 @@ def verify_cpu_menu(menu):
         raise ValueError('Boot trace arguments exceed the payload limit')
 
 
+def verify_root_menu(menu, kernel_args, *, startup_probe):
+    """Return the default XNU entry after checking the menu read from the FAT."""
+    boot = menu['boot']
+    if startup_probe:
+        verify_cpu_menu(menu)
+    elif boot['timeout'] != -1 or boot['rotate'] != 0 or 'boot-progress=3' in kernel_args.split():
+        raise ValueError('Manual root boot must wait for selection')
+
+    selected = [entry for entry in menu['entry'] if entry['id'] == boot['default']]
+    if len(selected) != 1 or selected[0].get('type') != 'xnu' or selected[0].get('path') != 'Payloads/kernel.macho':
+        raise ValueError('Expected one default XNU kernel entry in the root payload')
+    entry = selected[0]
+    if entry['args'] != kernel_args:
+        raise ValueError('Default FAT entry arguments differ from the payload report')
+    flags = [arg for arg in kernel_args.split() if arg.partition('=')[0] == 'myron27-dyld-startup']
+    expected_flag = f'myron27-dyld-startup={int(startup_probe)}'
+    if (startup_probe or flags) and flags != [expected_flag]:
+        raise ValueError('Default FAT entry startup flag differs from the requested mode')
+    return entry
+
+
 def add_control(text):
     header, _, tools = text.split('[[entry]]\n')
     menu = tomllib.loads(text)

@@ -2,6 +2,7 @@
 import importlib.util
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -10,6 +11,9 @@ import unittest
 
 
 REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / 'myron-runtime'))
+from myron_cpu_menu import DUAL_ID, SINGLE_ID, add_control, verify_root_menu
+
 ARGS = 'serial=3 cpus=2 sheng-smp=1 armcpu-self-ipi=1 boot-progress=3 myron-data-grow=16'
 ROOT_MENU = f'''version = 1
 [boot]
@@ -28,6 +32,56 @@ id = "myron27-tools"
 type = "action"
 action = "tools"
 '''
+
+
+class RootPayloadMenuTests(unittest.TestCase):
+    manual_args = '-v ' + ARGS.replace('boot-progress=3', 'boot-progress=2')
+    probe_args = ARGS + ' myron27-dyld-startup=1 launchd_log_serial=1'
+
+    def test_default_matches_report_and_requested_mode(self):
+        menu = tomllib.loads(add_control(ROOT_MENU.replace(ARGS, self.probe_args)))
+        self.assertEqual(verify_root_menu(menu, self.probe_args, startup_probe=True)['id'], DUAL_ID)
+        with self.assertRaisesRegex(ValueError, 'arguments differ'):
+            verify_root_menu(menu, self.probe_args + ' -v', startup_probe=True)
+        with self.assertRaises(ValueError):
+            verify_root_menu(menu, self.probe_args, startup_probe=False)
+        menu['boot']['default'] = SINGLE_ID
+        with self.assertRaises(ValueError):
+            verify_root_menu(menu, self.probe_args, startup_probe=True)
+
+    def test_startup_flag_must_match_even_when_menu_and_report_agree(self):
+        for suffix in ('', ' myron27-dyld-startup=0',
+                       ' myron27-dyld-startup=1 myron27-dyld-startup=0'):
+            args = ARGS + suffix
+            menu = tomllib.loads(add_control(ROOT_MENU.replace(ARGS, args)))
+            with self.subTest(args=args), self.assertRaisesRegex(ValueError, 'startup flag'):
+                verify_root_menu(menu, args, startup_probe=True)
+        args = self.manual_args + ' myron27-dyld-startup=1'
+        menu = tomllib.loads(ROOT_MENU.replace(ARGS, args))
+        with self.assertRaisesRegex(ValueError, 'startup flag'):
+            verify_root_menu(menu, args, startup_probe=False)
+
+    @unittest.skipUnless(shutil.which('mcopy') and shutil.which('mformat') and shutil.which('mtype'),
+                         'FAT readback requires mtools')
+    def test_readback_from_boot_volume(self):
+        sys.path.insert(0, str(REPO / 'scripts'))
+        self.addCleanup(sys.path.remove, str(REPO / 'scripts'))
+        from unixnu.payload import write_volume
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            stage = root / 'stage'
+            config = stage / 'EFI/UniXNU/unixnu.toml'
+            config.parent.mkdir(parents=True)
+            image = root / 'payload.img'
+            for probe, args in ((False, self.manual_args), (True, self.probe_args)):
+                with self.subTest(startup_probe=probe):
+                    text = ROOT_MENU.replace(ARGS, args)
+                    config.write_text(add_control(text) if probe else text)
+                    write_volume(stage, image, 'MYRON', 88)
+                    raw = subprocess.check_output(['mtype', '-i', image, '::/EFI/UniXNU/unixnu.toml'])
+                    entry = verify_root_menu(tomllib.loads(raw.decode()), args, startup_probe=probe)
+                    self.assertEqual(entry['id'], DUAL_ID if probe else 'myron27-kernel')
 
 
 class BootMenuStagingTests(unittest.TestCase):

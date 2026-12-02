@@ -393,7 +393,38 @@ jobs:
       - name: Install build dependencies
         run: |
           python3 -m pip install capstone==5.0.6
-          brew install cmake ninja llvm lld unifdef dtc mtools openssl@3 blacktop/tap/ipsw
+          arch=$(uname -m)
+          case "$arch" in
+            x86_64)
+              ipsw_digest=0f82aeafebfef4bba914cc833b11e6d0fd98c4f03e39a41a6ff4311af84f17ac
+              # This core revision has Intel bottles for LLVM, LLD and QEMU.
+              export HOMEBREW_NO_INSTALL_FROM_API=1 HOMEBREW_NO_AUTO_UPDATE=1
+              printf '%s\n' HOMEBREW_NO_INSTALL_FROM_API=1 HOMEBREW_NO_AUTO_UPDATE=1 >> "$GITHUB_ENV"
+              core=$(brew --repository homebrew/core)
+              if [ ! -d "$core/.git" ]; then
+                git init -q "$core"
+                git -C "$core" remote add origin https://github.com/Homebrew/homebrew-core.git
+              fi
+              core_rev=404bf05dee174314cbaacca2163cc5be387ae99b
+              git -C "$core" fetch -q --depth=1 https://github.com/Homebrew/homebrew-core.git "$core_rev"
+              git -C "$core" checkout -q --detach "$core_rev"
+              ;;
+            arm64) ipsw_digest=90caa8d3becd4c3dac2ba6b4c72bc9ae26d79f7733be59e541583cc678ad5a77 ;;
+            *) echo "Unsupported build host $arch"; exit 1 ;;
+          esac
+          brew install cmake ninja llvm lld unifdef dtc mtools openssl@3
+          # Match the extraction tool used in the device-tested build.
+          tools_dir="$RUNNER_TEMP/myron-host-tools"
+          mkdir -p "$tools_dir"
+          ipsw_archive="$RUNNER_TEMP/ipsw-3.1.757.tgz"
+          curl --fail --silent --show-error --location --retry 3 --output "$ipsw_archive" \
+            "https://github.com/blacktop/ipsw/releases/download/v3.1.757/ipsw_3.1.757_macOS_${arch}_extras.tar.gz"
+          printf '%s  %s\n' "$ipsw_digest" "$ipsw_archive" | shasum -a 256 -c -
+          tar -xzOf "$ipsw_archive" ipsw > "$tools_dir/ipsw"
+          chmod 755 "$tools_dir/ipsw"
+          "$tools_dir/ipsw" version
+          ln -s "$(brew --prefix llvm)/bin/llvm-objcopy" "$tools_dir/llvm-objcopy"
+          echo "$tools_dir" >> "$GITHUB_PATH"
       - name: Fetch and verify the pinned iPhone Metal component before native compilation
         env:
           GH_TOKEN: ${{ github.token }}

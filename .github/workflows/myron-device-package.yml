@@ -20,8 +20,8 @@ concurrency:
   cancel-in-progress: ${{ github.event.head_commit.message == 'Check myron process capture before full build' }}
 jobs:
   macos-geometry:
-    if: github.event_name == 'workflow_dispatch' || github.event.head_commit.message == 'Build myron device-bound iOS 27 package' || github.event.head_commit.message == 'Check myron process capture before full build'
-    runs-on: macos-26
+    if: github.event_name == 'workflow_dispatch' || (github.event.head_commit.message == 'Build myron device-bound iOS 27 package' || github.event.head_commit.message == 'Build myron device-bound iOS 27 package (Intel host)') || github.event.head_commit.message == 'Check myron process capture before full build'
+    runs-on: ${{ github.event.head_commit.message == 'Build myron device-bound iOS 27 package (Intel host)' && 'macos-26-intel' || 'macos-26' }}
     timeout-minutes: 10
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
@@ -206,7 +206,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
   handoff:
-    if: github.event_name == 'workflow_dispatch' || github.event.head_commit.message == 'Build myron device-bound iOS 27 package' || github.event.head_commit.message == 'Check myron graphical boot'
+    if: github.event_name == 'workflow_dispatch' || (github.event.head_commit.message == 'Build myron device-bound iOS 27 package' || github.event.head_commit.message == 'Build myron device-bound iOS 27 package (Intel host)') || github.event.head_commit.message == 'Check myron graphical boot'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -235,6 +235,7 @@ jobs:
           python3 myron27-build.py --source-only
           python3 -m unittest discover -s tests -p test_continuous_contract.py -v
           python3 tests/test_myron_cpu_menu_staging.py
+          python3 tests/test_myron_poster_attributes.py --device "$RUNNER_TEMP/myron-iphone27/device/myron27" --cc clang
           python3 tests/test_myron_progress.py --device "$RUNNER_TEMP/myron-iphone27/device/myron27" --cc clang --target-cc clang
           python3 tests/test_myron_ufs_mount.py --device "$RUNNER_TEMP/myron-iphone27/device/myron27" --cxx clang++
           python3 tests/test_myron_bds.py --device "$RUNNER_TEMP/myron-iphone27/device/myron27" --cc clang
@@ -255,7 +256,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
   gpu-firmware:
-    if: github.event_name == 'workflow_dispatch' || github.event.head_commit.message == 'Build myron device-bound iOS 27 package'
+    if: github.event_name == 'workflow_dispatch' || (github.event.head_commit.message == 'Build myron device-bound iOS 27 package' || github.event.head_commit.message == 'Build myron device-bound iOS 27 package (Intel host)')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -287,7 +288,7 @@ jobs:
           retention-days: 7
 
   inputs:
-    if: github.event_name == 'workflow_dispatch' || github.event.head_commit.message == 'Build myron device-bound iOS 27 package'
+    if: github.event_name == 'workflow_dispatch' || (github.event.head_commit.message == 'Build myron device-bound iOS 27 package' || github.event.head_commit.message == 'Build myron device-bound iOS 27 package (Intel host)')
     # Draft release assets require push access. This job only downloads and
     # verifies inputs; no native build or dependency installation runs here.
     permissions:
@@ -326,7 +327,7 @@ jobs:
     permissions:
       contents: read
       actions: read
-    runs-on: macos-26
+    runs-on: ${{ github.event.head_commit.message == 'Build myron device-bound iOS 27 package (Intel host)' && 'macos-26-intel' || 'macos-26' }}
     timeout-minutes: 120
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer

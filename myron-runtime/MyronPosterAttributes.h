@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: MIT
+// Immutable, bounded observations of the attributes native PosterBoard requested.
+enum { PosterRoles = 3 };
+static struct {
+ unsigned state, version, error, returned, value;
+} poster_attrs[PosterRoles][2];
+static unsigned poster_complete;
+
+unsigned myron_poster_attrs_pending(unsigned wanted) {
+ unsigned done = __atomic_load_n(&poster_complete, __ATOMIC_RELAXED);
+ unsigned mask = wanted | (wanted << 2) | (wanted << 4);
+ return (mask & ~done) != 0;
+}
+
+static const char *poster_after(const char *p, const char *prefix) {
+ while (*prefix && *prefix == *p) { ++p; ++prefix; }
+ return *prefix ? NULL : p;
+}
+
+static int poster_role(const char *path, unsigned *version) {
+ const char *p = poster_after(path, "/private/var/");
+ if (!p) p = poster_after(path, "/var/");
+ if (!p || !(p = poster_after(p, "mobile/Containers/Data/Application/"))) return -1;
+ for (unsigned i = 0; i < 36; ++i) {
+  char c = *p++;
+  if (i == 8 || i == 13 || i == 18 || i == 23) {
+   if (c != '-') return -1;
+  } else if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') ||
+               (c >= 'a' && c <= 'f'))) return -1;
+ }
+ p = poster_after(p, "/Library/Application Support/PRBPosterExtensionDataStore/");
+ if (!p || *p < '1' || *p > '9') return -1;
+ unsigned v = 0;
+ do {
+  unsigned digit = (unsigned)(*p++ - '0');
+  if (v > (0xffffffffu - digit) / 10) return -1;
+  v = v * 10 + digit;
+ } while (*p >= '0' && *p <= '9');
+ *version = v;
+ if (!*p) return 0;
+ const char *tail = poster_after(p, "/Extensions");
+ if (tail && !*tail) return 1;
+ tail = poster_after(p, "/GalleryCache");
+ if (tail && !*tail) return 2;
+ return -1;
+}
+
+void myron_poster_attrs_record(const char *path, unsigned wanted, unsigned returned,
+                               unsigned protection, unsigned access, unsigned error) {
+ unsigned version;
+ int role = poster_role(path, &version);
+ if (role < 0) return;
+ for (unsigned k = 0; k < 2; ++k) {
+  unsigned bit = 1u << k, expected = 0;
+  if (!(wanted & bit) || !__atomic_compare_exchange_n(&poster_attrs[role][k].state,
+      &expected, 1, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) continue;
+  poster_attrs[role][k].version = version;
+  poster_attrs[role][k].error = error;
+  poster_attrs[role][k].returned = !!(returned & bit);
+  poster_attrs[role][k].value = k == 0 ? protection : access;
+  __atomic_store_n(&poster_attrs[role][k].state, 2, __ATOMIC_RELEASE);
+  __atomic_fetch_or(&poster_complete, bit << (2 * role), __ATOMIC_RELAXED);
+ }
+}
+
+static void myron_log_poster_attrs(char *out, size_t cap, size_t *at) {
+ static const char *const roles[] = {"version", "Extensions", "GalleryCache"};
+ for (unsigned r = 0; r < PosterRoles; ++r) for (unsigned k = 0; k < 2; ++k) {
+  if (__atomic_load_n(&poster_attrs[r][k].state, __ATOMIC_ACQUIRE) != 2) continue;
+  log_text(out,cap,at,"[PosterBoard directory "); log_text(out,cap,at,roles[r]);
+  log_text(out,cap,at,k == 0 ? " protection]\n" : " useraccess]\n");
+  log_number(out,cap,at,"store_version=",poster_attrs[r][k].version);
+  log_number(out,cap,at,"getattr_errno=",poster_attrs[r][k].error);
+  log_number(out,cap,at,"attribute_returned=",poster_attrs[r][k].returned);
+  if (poster_attrs[r][k].returned)
+   log_number(out,cap,at,k == 0 ? "protection_class=" : "access_rwx=",poster_attrs[r][k].value);
+ }
+}

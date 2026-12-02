@@ -13,8 +13,8 @@
 +myron_poster_attr_observe(vfs_context_t ctx, vnode_t vp, uint32_t requested,
 +    uint32_t valid, uint32_t protection, uint32_t access, int error)
 +{
-+	unsigned wanted = !!(requested & ATTR_CMN_DATA_PROTECT_FLAGS) |
-+	    ((unsigned)!!(requested & ATTR_CMN_USERACCESS) << 1);
++	unsigned wanted = (requested & ATTR_CMN_DATA_PROTECT_FLAGS ? 1u : 0u) |
++	    (requested & ATTR_CMN_USERACCESS ? 2u : 0u);
 +	if (!wanted || !vp || vnode_vtype(vp) != VDIR ||
 +	    !myron_poster_attrs_pending(wanted) || !ctx || !vfs_context_proc(ctx) ||
 +	    strcmp(vfs_context_proc(ctx)->p_name, "PosterBoard") != 0) {
@@ -35,8 +35,8 @@
 +	char path[256];
 +	int len = sizeof(path);
 +	if (candidate && vn_getpath(vp, path, &len) == 0) {
-+		unsigned returned = !!(valid & ATTR_CMN_DATA_PROTECT_FLAGS) |
-+		    ((unsigned)!!(valid & ATTR_CMN_USERACCESS) << 1);
++		unsigned returned = (valid & ATTR_CMN_DATA_PROTECT_FLAGS ? 1u : 0u) |
++		    (valid & ATTR_CMN_USERACCESS ? 2u : 0u);
 +		myron_poster_attrs_record(path, wanted, returned, protection, access, (unsigned)error);
 +	}
 +}

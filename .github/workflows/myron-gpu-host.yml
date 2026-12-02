@@ -77,7 +77,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
   arm64e-boundaries:
-    runs-on: macos-26
+    runs-on: ${{ endsWith(github.event.head_commit.message, ' (Intel host)') && 'macos-26-intel' || 'macos-26' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262

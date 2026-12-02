@@ -186,9 +186,9 @@ prelink=u/'kits/XnuPrelink'""")
     apply_display_failure_evidence(d,replace)
     from half_scanout import apply as apply_half_scanout
     apply_half_scanout(d,replace)
-    from poster_attributes import apply as apply_poster_attributes
-    apply_poster_attributes(d, replace)
     from compute_profile import apply as apply_compute_profile
     apply_compute_profile(root)
+    from poster_attributes import apply as apply_poster_attributes
+    apply_poster_attributes(d, replace)
 
 if __name__=='__main__':apply(Path(sys.argv[1]))

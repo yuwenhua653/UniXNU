@@ -1,0 +1,43 @@
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -2060,10 +2060,21 @@
+ 		uint64_t code = 0, subcode = 0;
+ 		const char *desc = NULL;
+ 		os_reason_t reason = p->p_exit_reason;
++		const bool pipeline_exit = slot == 1 && reason &&
++		    reason->osr_namespace == OS_REASON_COREANIMATION && reason->osr_code == 4;
++		const void *payload = NULL;
++		unsigned payload_len = 0;
+ 
+ 		if (reason && reason->osr_kcd_buf && reason->osr_bufsize) {
+ 			kcdata_iter_t iter = kcdata_iter(reason->osr_kcd_buf, reason->osr_bufsize);
+ 			if (kcdata_iter_valid(iter) && kcdata_iter_type(iter) == KCDATA_BUFFER_BEGIN_OS_REASON) {
++				if (pipeline_exit) {
++					kcdata_iter_t item = kcdata_iter_find_type(iter, EXIT_REASON_USER_PAYLOAD);
++					if (kcdata_iter_valid(item)) {
++						payload = kcdata_iter_payload(item);
++						payload_len = kcdata_iter_size(item);
++					}
++				}
+ 				iter = kcdata_iter_find_type(iter, EXIT_REASON_USER_DESC);
+ 				if (kcdata_iter_valid(iter)) {
+ 					desc = kcdata_iter_payload(iter);
+@@ -2071,6 +2082,8 @@
+ 				}
+ 			}
+ 		}
++		if (pipeline_exit) myron_compositor_exit_payload(payload, payload_len,
++		    (reason->osr_flags & OS_REASON_FLAG_PAYLOAD_TRUNCATED) != 0);
+ 		trace.error = ESRCH;
+ 		if (ut && p == current_proc() && task && get_threadtask(self) == task) {
+ 			exception = ut->uu_exception;
+--- a/osfmk/kern/boot_progress.h
++++ b/osfmk/kern/boot_progress.h
+@@ -58,6 +58,7 @@
+ };
+ void boot_progress_exit_trace(const struct boot_progress_exit_trace *);
+ void myron_boot_reboot_trace(const struct boot_progress_exit_trace *);
++void myron_compositor_exit_payload(const void *, unsigned, unsigned);
+ void myron_desktop_exit(unsigned, int, int, unsigned, uint64_t, unsigned, uint64_t, uint64_t, const char *, unsigned, const struct boot_progress_exit_trace *);
+ uint32_t boot_progress_current_cache_slide(void);
+ void boot_progress_user_pac(const struct boot_progress_user_pac_state *);

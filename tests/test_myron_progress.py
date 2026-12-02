@@ -92,6 +92,7 @@ static int option=2,release_result,release_calls;
 int PE_parse_boot_argn(const char *key,void *out,int size) {
  assert(size==sizeof(unsigned));
  if(!strcmp(key,"boot-progress")) { *(unsigned *)out=option;return 1; }
+ if(!strcmp(key,"cpus")) { *(unsigned *)out=getenv("MYRON_TEST_DUAL_LOGO") ? 2 : 1;return 1; }
  assert(!strcmp(key,"myron-boot-trace"));
  if(!getenv("MYRON_TEST_TRACE"))return 0;
  *(unsigned *)out=1;return 1;
@@ -100,6 +101,31 @@ int PE_initialize_console(void *p,int op) {
  assert(!p && op==kPEReleaseScreen);++release_calls;
  boot_progress_stage("recursive console release");return release_result;
 }
+static int test_dual_graphical_boot(void) {
+ // Simulate a firmware-owned GOP image with a recognizable mark. Rebinding
+ // or releasing the recorder must not repaint it, even on the retry path.
+ enum { W=720, H=560 };
+ size_t bytes=(size_t)W*H*sizeof(unsigned);
+ unsigned *fb=malloc(bytes),*saved=malloc(bytes);
+ assert(fb && saved);
+ memset(fb,0xa5,bytes);memcpy(saved,fb,bytes);
+ option=3;boot_progress_init();
+ assert(display.graphical && preserve_loader_logo);
+ display.frame=(uintptr_t)fb;display.width=W;display.height=H;
+ display.stride=W*4;display.scale=2;display.bound=1;
+ draw_graphical_boot_logo();
+ assert(!memcmp(fb,saved,bytes));
+ busy=1;assert(!myron_boot_progress_prepare_scanout() && busy && !release_calls);
+ busy=0;irq_busy=1;assert(!myron_boot_progress_prepare_scanout() && !busy && irq_busy && !release_calls);
+ irq_busy=0;release_result=-1;
+ assert(!myron_boot_progress_prepare_scanout() && scanout_state==1 && !busy && !irq_busy);
+ release_result=0;assert(myron_boot_progress_prepare_scanout() && scanout_state==2);
+ assert(myron_boot_progress_prepare_scanout() && release_calls==2 && !busy && !irq_busy);
+ draw_graphical_boot_logo();boot_progress_stage("first compositor frame");
+ assert(!memcmp(fb,saved,bytes));
+ free(saved);free(fb);
+ puts("PASS dual graphical entry preserves firmware scanout with trace-mode release and retry");return 0;
+}
 static int test_graphical_boot(void) {
  enum { W=1200, H=2608, STRIDE=1216 };
  size_t bytes=(size_t)STRIDE*H*4;
@@ -107,7 +133,7 @@ static int test_graphical_boot(void) {
  assert(fb && saved);
  memset(fb,0xa5,bytes);
  option=3;boot_progress_init();
- assert(boot_progress_active() && display.graphical);
+ assert(boot_progress_active() && display.graphical && !preserve_loader_logo);
  assert(!myron_draw_boot_logo(fb,bytes-1,W,H,STRIDE*4));
  assert(fb[0]==0xa5a5a5a5u);
  assert(myron_draw_boot_logo(fb,bytes,W,H,STRIDE*4));
@@ -149,6 +175,7 @@ static int test_graphical_boot(void) {
  puts("PASS graphical logo pixels, row padding, console capture and scanout handoff");return 0;
 }
 int main(void) {
+ if(getenv("MYRON_TEST_DUAL_LOGO"))return test_dual_graphical_boot();
  if(getenv("MYRON_TEST_GRAPHICAL"))return test_graphical_boot();
  option=0;boot_progress_init();assert(!boot_progress_active());
  assert(!myron_boot_console_write("inactive",8,1));
@@ -416,6 +443,46 @@ int main(void) {
  assert(strstr(snap,"exit_frame=0x0000000000001234") && strstr(snap,"exit_frame=0x0000000000005678"));
  assert(strstr(snap,"exit_thread_exception=0x0000000000000006"));
  assert(strlen(desktop_exits[1].description)==512 && desktop_exits[0].pid==29);
+ // Only this known QuartzCore abort supplies a printable spec and NSError.
+ assert(!strstr(snap,"pipeline_payload_"));
+ myron_compositor_exit_payload(NULL,0,0);
+ used=myron_boot_log_snapshot(snap,sizeof snap);
+ assert(strstr(snap,"pipeline_payload_status=absent\n") && !strstr(snap,"pipeline_spec="));
+ myron_compositor_exit_payload("",1,0);
+ used=myron_boot_log_snapshot(snap,sizeof snap);
+ assert(strstr(snap,"pipeline_payload_status=empty\n") && !strstr(snap,"pipeline_spec="));
+ const char pipeline_message[]="spec=rgba\nlocalized\tmessage \xe4\xb8\xad\nnext line";
+ myron_compositor_exit_payload(pipeline_message,sizeof pipeline_message,0);
+ used=myron_boot_log_snapshot(snap,sizeof snap);
+ assert(strstr(snap,"pipeline_spec=rgba\n") && strstr(snap,"pipeline_error=localized message \xe4\xb8\xad next line\n"));
+ assert(strstr(snap,"pipeline_payload_truncated=0x0000000000000000\n"));
+ const char binary_message[]="spec=prefix\n\x01" "binary";
+ myron_compositor_exit_payload(binary_message,sizeof binary_message,0);
+ used=myron_boot_log_snapshot(snap,sizeof snap);
+ assert(strstr(snap,"pipeline_payload_status=invalid text\n") && !strstr(snap,"pipeline_spec="));
+ const char malformed[]="spec=prefix\n\xed\xa0\x80";
+ myron_compositor_exit_payload(malformed,sizeof malformed,0);
+ used=myron_boot_log_snapshot(snap,sizeof snap);
+ assert(strstr(snap,"pipeline_payload_status=invalid text\n") && !strstr(snap,"pipeline_error="));
+ const char unrelated[]="unrelated payload";
+ myron_compositor_exit_payload(unrelated,sizeof unrelated,0);
+ used=myron_boot_log_snapshot(snap,sizeof snap);
+ assert(strstr(snap,"pipeline_payload_status=unexpected format\n") && !strstr(snap,unrelated));
+ unsigned char clipped[2048];memset(clipped,'a',sizeof clipped);memcpy(clipped,"spec=X\n",7);
+ clipped[sizeof clipped-1]=0;
+ // snprintf may report the length it would have written, plus the final NUL.
+ myron_compositor_exit_payload(clipped,4096,0);
+ used=myron_boot_log_snapshot(snap,sizeof snap);
+ assert(strstr(snap,"pipeline_payload_bytes=0x0000000000001000\n") &&
+        strstr(snap,"pipeline_payload_truncated=0x0000000000000001\n") &&
+        strstr(snap,"pipeline_spec=X\npipeline_error=aaaa"));
+ // XNU caps the kcdata item at 2048 and flags a longer abort_with_payload input.
+ clipped[sizeof clipped-2]=0xe4;
+ myron_compositor_exit_payload(clipped,sizeof clipped,1);
+ used=myron_boot_log_snapshot(snap,sizeof snap);
+ assert(strstr(snap,"pipeline_payload_bytes=0x0000000000000800\n") &&
+        strstr(snap,"pipeline_payload_truncated=0x0000000000000001\n") &&
+        strstr(snap,"pipeline_spec=X\npipeline_error=aaaa") && !strchr(snap,0xe4));
  for(size_t cap=1;cap<4096;++cap) {
   memset(snap,0x5a,sizeof snap);
   used=myron_boot_log_snapshot(snap,cap);
@@ -510,6 +577,6 @@ int main(void) {
     (root/'test.c').write_text(test)
     subprocess.run([a.cc,'-std=c11','-Wall','-Wextra','-Werror','-DMYRON_EARLY_PROGRESS=1','-fsanitize=address,undefined','-fno-omit-frame-pointer',
                     '-I',str(root),'-I',str(source.parent.resolve()),str(root/'test.c'),'-o',str(root/'test')],check=True)
-    for mode in ({}, {'MYRON_TEST_GRAPHICAL':'1'}, {'MYRON_TEST_TRACE':'1'}):
+    for mode in ({}, {'MYRON_TEST_GRAPHICAL':'1'}, {'MYRON_TEST_TRACE':'1'}, {'MYRON_TEST_DUAL_LOGO':'1'}):
         subprocess.run([str(root/'test')],check=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0',**mode),timeout=20)
 print('PASS capture and snapshots independent of framebuffer lock, nonblocking text contention and line reset, one console draw per second; earliest shutdown console reasons, wrapping/truncation/non-reboot control and freeze; first reboot source/options/history/user trace, shutdown phases and timeout retention; formatted panic arguments/truncation/nesting, object-failure snapshots, typed buffer ownership/history, bounded ring wrap, contended writer, first-panic retention, lock-independent IRQ rows, early/recursive panic, scanout ownership, persistent mount phases, dropped-event accounting, IRQ refresh, continuous execution past deadlines, bounded rendering, invalid mapping rejection and scanout handoff')

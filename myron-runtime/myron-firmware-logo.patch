@@ -1,0 +1,69 @@
+--- a/device/myron27/package/MyronBootProgress.c
++++ b/device/myron27/package/MyronBootProgress.c
+@@ -37,6 +37,7 @@
+ // consuming text here rather than falling back to another framebuffer writer.
+ static unsigned scanout_state;
+ static unsigned logo_writer;
++static unsigned preserve_loader_logo;
+ volatile uint64_t myron_scanout_prepare_calls, myron_scanout_cancel_calls;
+ volatile int myron_scanout_release_status;
+ static uint64_t scanout_writer_waits, scanout_release_calls;
+@@ -489,6 +490,12 @@
+  unsigned trace=0;
+  PE_parse_boot_argn("myron-boot-trace",&trace,sizeof trace);
+  display.graphical=(opt==3 && trace!=1);
++ // DarwinBoot has already drawn and flushed the logo before entering XNU.
++ // On the dual-core graphical entry leave that surface intact on every
++ // console bind, including binds racing the display driver's first swap.
++ unsigned cpus=0;
++ preserve_loader_logo=display.graphical &&
++     PE_parse_boot_argn("cpus",&cpus,sizeof cpus) && cpus==2;
+  __asm__ volatile("mrs %0, cntfrq_el0":"=r"(frequency));
+  __asm__ volatile("mrs %0, cntvct_el0":"=r"(epoch));
+  enabled=1;myron_boot_progress_state.continuous=1;
+@@ -503,13 +510,14 @@
+  (void)__atomic_compare_exchange_n(&scanout_state,&expected,1,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
+  if(expected==2)return 1;
+  if(expected==3)return 0;
+- // In graphical mode only boot_progress_bind writes pixels. Console capture
+- // and IRQ accounting can continue while the native screen is released.
+- unsigned *writer=display.graphical ? &logo_writer : &busy;
++ // Only the single-core graphical path redraws the logo. For the passive
++ // dual-core logo use the same bounded release protocol as the trace entry.
++ unsigned redraw_logo=display.graphical && !preserve_loader_logo;
++ unsigned *writer=redraw_logo ? &logo_writer : &busy;
+  if(__atomic_exchange_n(writer,1,__ATOMIC_ACQUIRE)) {
+   __atomic_fetch_add(&scanout_writer_waits,1,__ATOMIC_RELAXED);return 0;
+  }
+- if(!display.graphical && __atomic_exchange_n(&irq_busy,1,__ATOMIC_ACQUIRE)) {
++ if(!redraw_logo && __atomic_exchange_n(&irq_busy,1,__ATOMIC_ACQUIRE)) {
+   __atomic_store_n(writer,0,__ATOMIC_RELEASE);return 0;
+  }
+  expected=1;
+@@ -524,7 +532,7 @@
+  } else {
+   ready=(expected==2);
+  }
+- if(!display.graphical)__atomic_store_n(&irq_busy,0,__ATOMIC_RELEASE);
++ if(!redraw_logo)__atomic_store_n(&irq_busy,0,__ATOMIC_RELEASE);
+  __atomic_store_n(writer,0,__ATOMIC_RELEASE);
+  return ready;
+ }
+@@ -536,6 +544,7 @@
+   __atomic_fetch_add(&myron_scanout_cancel_calls,1,__ATOMIC_RELAXED);
+ }
+ static void draw_graphical_boot_logo(void) {
++ if(preserve_loader_logo)return;
+  if(__atomic_exchange_n(&logo_writer,1,__ATOMIC_ACQUIRE))return;
+  // The display may have acquired the GOP since bind checked ownership.
+  if(!__atomic_load_n(&scanout_state,__ATOMIC_ACQUIRE))
+--- a/device/myron27/package/MyronLogSnapshot.h
++++ b/device/myron27/package/MyronLogSnapshot.h
+@@ -63,6 +63,7 @@
+  log_number(out,cap,&at,"scanout_enabled=",enabled);
+  log_number(out,cap,&at,"scanout_state=",__atomic_load_n(&scanout_state,__ATOMIC_ACQUIRE));
+  log_number(out,cap,&at,"scanout_graphical=",display.graphical);
++ log_number(out,cap,&at,"scanout_firmware_logo=",preserve_loader_logo);
+  log_number(out,cap,&at,"scanout_prepare_calls=",__atomic_load_n(&myron_scanout_prepare_calls,__ATOMIC_RELAXED));
+  log_number(out,cap,&at,"scanout_writer_waits=",__atomic_load_n(&scanout_writer_waits,__ATOMIC_RELAXED));
+  log_number(out,cap,&at,"scanout_cancel_calls=",__atomic_load_n(&myron_scanout_cancel_calls,__ATOMIC_RELAXED));

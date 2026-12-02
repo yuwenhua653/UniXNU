@@ -12,6 +12,17 @@ here=Path(__file__).resolve().parent
 fixture=(a.references/'NativeAdreno/tests').resolve()
 with tempfile.TemporaryDirectory() as temp:
     root=Path(temp);stage(a.references,root/'src');driver=root/'src/NativeAdreno'
+    client=(driver/'NativeAdrenoUserClient.cpp').read_text()
+    bodies=[]
+    for name in ('open','close','allocBoInner'):
+        start=client.index('IOReturn NativeAdrenoUserClient::'+name+'(')
+        end=client.index('\n}\n', start)+3
+        bodies.append(client[start:end])
+    (root/'bo_client.inc').write_text('\n'.join(bodies))
+    exe=root/'bo-preference'
+    subprocess.run([a.cxx,'-std=c++20','-Werror','-fsanitize=address,undefined','-g','-O1',
+                    '-I',root,here/'test_bo_preference.cpp','-o',exe],check=True)
+    subprocess.run([exe],check=True)
     for name in ('IOKit/IOTypes.h','IOKit/IOLib.h','IOKit/IOBufferMemoryDescriptor.h','kern/task.h'):
         path=root/'include'/name;path.parent.mkdir(parents=True,exist_ok=True)
         path.write_text('#include "XnuMemoryFixture.h"\n')

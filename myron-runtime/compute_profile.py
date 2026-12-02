@@ -45,6 +45,8 @@ def apply(root):
                    cwd=root, check=True)
     subprocess.run(['patch', '-s', '-F', '0', '-p1', '-i', str(HERE / 'myron-smp-irq.patch')],
                    cwd=root, check=True)
+    subprocess.run(['patch', '-s', '-F', '0', '-p1', '-i', str(HERE / 'myron-firmware-logo.patch')],
+                   cwd=root, check=True)
     # The userland pass reconstructs sources in the same native build directory.
     shutil.copyfile(HERE / 'myron_cpu_menu.py', device / 'myron_cpu_menu.py')
     kernel_patches = device / 'patches/xnu'

@@ -32,3 +32,16 @@ def apply(board, replace):
         ' log_number(out,cap,&at,"scanout_cancel_calls=",myron_scanout_cancel_calls);\n'
         ' log_number(out,cap,&at,"scanout_release_status=",(uint32_t)myron_scanout_release_status);\n'
         ' log_number(out,cap,&at,"first_reboot=",')
+
+    # QuartzCore 24A446 supplies a separate spec and NSError payload when it exits.
+    shutil.copyfile(Path(__file__).with_name('MyronCompositorExit.h'),package/'MyronCompositorExit.h')
+    replace(package/'MyronLogSnapshot.h','/* The exit path claims each process independently',
+        '#include "MyronCompositorExit.h"\n/* The exit path claims each process independently')
+    replace(package/'MyronLogSnapshot.h','  log_number(out,cap,&at,"exit_trace_error=",',
+        '  if (slot == 1) myron_log_compositor_exit(out, cap, &at);\n'
+        '  log_number(out,cap,&at,"exit_trace_error=",')
+    patches=board/'patches/xnu'
+    patch=Path(__file__).with_name('myron-compositor-exit.patch')
+    shutil.copyfile(patch,patches/patch.name)
+    with (patches/'series').open('a') as series:
+        series.write(patch.name+'\n')

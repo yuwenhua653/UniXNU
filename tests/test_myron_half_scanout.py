@@ -44,8 +44,27 @@ static void compare(unsigned width,unsigned height,unsigned extra,unsigned offse
     assert(!convertHalfRows(out,ds*height,UINT64_MAX-3,source.data(),ss*height,ss,width,3));
     assert(got==saved);
 }
+// Mix solid runs, alpha-only changes, and individual RGB changes on rows
+// whose probe pairs are either equal or different. Guard row padding too.
+static void compare_ui_rows(unsigned width,unsigned offset) {
+    constexpr unsigned height=8;
+    const unsigned ss=width+3,ds=width+4;
+    std::vector<uint64_t> input(ss*height);
+    std::vector<uint32_t> expected(ds*height+4,0xabababab),got(expected);
+    for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x) {
+        uint64_t rgb=UINT64_C(0x380034003c00);
+        if((y&1) || (x/4)%3==2)rgb^=uint64_t((17*x+y)&0x3ff)<<((x%3)*16);
+        if(!(y&1) && (x==width/4 || x==width/4+1 || x==width-2-width/4 || x==width-1-width/4))
+            rgb=UINT64_C(0x380034003c00);
+        input[y*ss+x]=rgb|(uint64_t((x*997+y)&65535)<<48);
+    }
+    assert(referenceHalfRows(expected.data()+offset,ds*height*4,ds*4,input.data(),ss*height*8,ss*8,width,height));
+    assert(convertHalfRows(got.data()+offset,ds*height*4,ds*4,input.data(),ss*height*8,ss*8,width,height));
+    assert(got==expected);
+}
 int main(int argc,char **argv) {
     mode=unsigned(atoi(argv[1]));(void)argc;
+    for(unsigned width:{15,16,17,31,32,33,1200})for(unsigned offset:{0,1})compare_ui_rows(width,offset);
     compare(65536,1,0,0);compare(65536,1,0,4);
     for(unsigned w:{1,2,3,7,31,1200})for(unsigned pad:{0,1,4})for(unsigned offset:{0,4})compare(w,5,pad,offset);
     uint64_t source=0;uint32_t out=0x12345678;

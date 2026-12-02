@@ -74,7 +74,7 @@ if handoff.get('owned_memory_bytes') == 0x100000000:
         if dual_irq_fix:
             notes += '双核驱动已调整跨核唤醒和定时器中断处理。进入桌面后可同时测试底边上滑返回主屏幕。\n'
     notes += '''更新复用现有的 16 GiB Data 和已安装应用。
-进入桌面后打开设置和一个之前卡顿的应用，然后进入 recovery 运行 READ-IOS27-LOG.cmd。
+进入桌面后，连续滑动设置列表，再返回主屏幕，观察壁纸。记下是否出现桌面重载或黑壁纸，然后进入 recovery 运行 READ-IOS27-LOG.cmd。
 日志里的 [myron compute] 会记录内核识别的内存、CPU1 启动状态，以及两个核心各自的定时器和核间中断计数。
 '''
 else:
@@ -109,8 +109,8 @@ if dual_trace:
         f'菜单倒数 5 秒启动第一项。{order}，第三项为显示启动阶段的双核。'
         '短按并松开音量加切换选项，按住约 1 秒再松开确认。')
     guide=guide.replace('若一直停在苹果标志，直接进入已有 recovery 采集启动日志。',
-        '双核停住时可选第三项复现，拍下最后一屏，再进 recovery 采集日志。'
-        '测试返回主屏幕后也可采集日志，[myron home] 会记录底边起手、上滑和 Home 按下及松开的次数。')
+        '若第一项停在苹果标志，先进入 recovery 运行 READ-IOS27-LOG.cmd，保留这一份压缩包。'
+        '之后可单独选第三项作对照，并标明每份日志对应的菜单项。')
 elif r.get('cpu_control_menu', text_trace):
     menu_note = '菜单倒数 5 秒后自动用 4 GiB 双核启动。'
     if not text_trace:

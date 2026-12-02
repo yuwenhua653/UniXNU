@@ -159,12 +159,19 @@ prelink=u/'kits/XnuPrelink'""")
         '                validate(adt(True,ephemeral=value),reference,OS)\n\n'
         '    def test_staging_names_args_and_existing_output(self):')
     # @3x phone presentation on the actual 1200x2608 GOP; no cropped canvas or
-    # coordinate rescaling, and no change to the N104 kernel/security donor.
+    # coordinate rescaling. Keep N104's stock resource fallback: its iPhone OS
+    # volume contains the common wallpaper, but none of the Pro-only defaults.
     p=d/'board.toml'
     for old,new in [('"display-scale" = 2','"display-scale" = 3'),('artwork-scale-factor = 2','artwork-scale-factor = 3'),
-                    ('artwork-device-subtype = 1792','artwork-device-subtype = 2556'),
-                    ('compatible-device-fallback = "iPhone11,8"','compatible-device-fallback = "iPhone15,2"')]:replace(p,old,new)
+                    ('artwork-device-subtype = 1792','artwork-device-subtype = 2556')]:replace(p,old,new)
 
+    shutil.copyfile(here/'wallpaper_catalog.py',d/'wallpaper_catalog.py')
+    replace(d/'prepare_userland.py', "            checkpoint('original-userland',evidence)",
+        "            from wallpaper_catalog import verify_default_wallpaper\n"
+        "            board_profile=tomllib.loads(Path(__file__).with_name('board.toml').read_text())\n"
+        "            fallback=board_profile['adt']['product']['string']['compatible-device-fallback']\n"
+        "            evidence['default_wallpaper']=verify_default_wallpaper(os_volume['path'],fallback)\n"
+        "            checkpoint('original-userland',evidence)")
     from kernel_transport_integration import apply as apply_kernel_transport
     apply_kernel_transport(d,replace)
     from gpu_addon_integration import apply as apply_gpu_addon

@@ -86,7 +86,7 @@ for key,expected in gop_mode.items():
 product=embedded_adt.get('/device-tree/product',{})
 if not historical or 'product' in board_adt:
     phone_strings={'product-name':'iPhone 11','product-description':'iPhone 11',
-                  'artwork-device-idiom':'phone','compatible-device-fallback':'iPhone15,2'}
+                  'artwork-device-idiom':'phone','compatible-device-fallback':'iPhone11,8'}
     phone_words={'artwork-scale-factor':3,'artwork-device-subtype':2556,'thin-bezel':1}
     if historical:
         phone_strings=board_adt['product']['string']

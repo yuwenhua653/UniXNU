@@ -59,12 +59,17 @@ def stage(references, destination):
     text = replace(text, 'PoolExtent free[512];unsigned count=0;',
                    'PoolExtent free[5 * 4096 + 1];unsigned count=0;')
     text = replace(text, 'if(pool.count>=512)', 'if(pool.count>=5 * 4096 + 1)')
-    from memory_pressure import patch as patch_memory_pressure
+    from memory_pressure import patch as patch_memory_pressure, patch_client
     text = patch_memory_pressure(text, replace)
     path.write_text(text)
     path = adreno/'NativeAdrenoMemory.h'
     path.write_text(replace(path.read_text(), '    size_t pool_offset_=0;',
         '    size_t pool_offset_=0,overflow_bytes_=0;'))
+    client_source = adreno/'NativeAdrenoUserClient.cpp'
+    client_header = adreno/'NativeAdrenoUserClient.h'
+    source, header = patch_client(client_source.read_text(), client_header.read_text(), replace)
+    client_source.write_text(source)
+    client_header.write_text(header)
     path = adreno/'NativeAdrenoGpuContext.cpp'
     text = replace(path.read_text(),
                    '    if(!status)status=tables_.allocate(',

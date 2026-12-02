@@ -34,3 +34,38 @@ def patch(text, replace):
         myron_gpu_overflow_stats[0]=myron_gpu_overflow_stats[0]-(uint32_t)overflow_bytes_;overflow_bytes_=0;
         native_adreno_trace_stage=34;''')
     return text
+
+def patch_client(source, header, replace):
+    header = replace(header, '    uint64_t next_handle_=1;', '''    // Protected by the same resource gate as allocBoInner.
+    size_t optional_miss_bytes_=0;
+    unsigned optional_skips_=0;
+    uint64_t next_handle_=1;''')
+    source = replace(source, '    next_handle_=1;open_=true;', '''    optional_miss_bytes_=0;
+    optional_skips_=0;
+    next_handle_=1;open_=true;''')
+    source = replace(source, '''    IOReturn status=kIOReturnUnsupported;
+    const bool prefer_contiguous=request->contiguous==0 && request->bytes>=NativeAdrenoClientContiguousFirstBytes;
+    if(prefer_contiguous) {
+        status=entry->memory.allocate((size_t)request->bytes,output_bits_,true,(size_t)request->bytes,true);
+        if(status && !entry->memory.quarantined() && entry->memory.release()==kIOReturnSuccess)status=kIOReturnUnsupported;
+    }
+    if(status)
+        status=entry->memory.allocate((size_t)request->bytes,output_bits_,request->contiguous!=0,(size_t)request->bytes,true);''', '''    const size_t bytes=static_cast<size_t>(request->bytes);
+    const bool optional=!request->contiguous && bytes>=NativeAdrenoClientContiguousFirstBytes;
+    const bool adaptive=optional && NativeAdrenoMemory::poolBytes()!=0;
+    const bool defer=adaptive && optional_skips_ && bytes>=optional_miss_bytes_;
+    if(defer)--optional_skips_;
+    // Every attempt checks the reserved contiguous pool before going to XNU.
+    // After memory pressure, allow ordinary backing first for a bounded
+    // number of similarly sized requests. A clean failure can still use the
+    // other kind of backing. Explicit contiguous BOs never change kind.
+    const bool first_contiguous=request->contiguous || (optional && !defer);
+    IOReturn status=entry->memory.allocate(bytes,output_bits_,first_contiguous,bytes,true);
+    if(status && optional && !entry->memory.quarantined() && entry->memory.release()==kIOReturnSuccess) {
+        if(adaptive && !defer && status==kIOReturnNoMemory) {
+            optional_miss_bytes_=bytes;
+            optional_skips_=16;
+        }
+        status=entry->memory.allocate(bytes,output_bits_,!first_contiguous,bytes,true);
+    }''')
+    return source, header

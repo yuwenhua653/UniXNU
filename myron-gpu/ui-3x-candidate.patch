@@ -18,8 +18,7 @@
  product-name = "iPhone 11"
  product-description = "iPhone 11"
  artwork-device-idiom = "phone"
--compatible-device-fallback = "iPhone11,8"
-+compatible-device-fallback = "iPhone15,2"
+ compatible-device-fallback = "iPhone11,8"
  
  [adt.product.u32]
 -artwork-scale-factor = 2

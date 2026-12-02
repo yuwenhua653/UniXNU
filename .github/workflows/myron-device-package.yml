@@ -401,10 +401,12 @@ jobs:
               export HOMEBREW_NO_INSTALL_FROM_API=1 HOMEBREW_NO_AUTO_UPDATE=1
               printf '%s\n' HOMEBREW_NO_INSTALL_FROM_API=1 HOMEBREW_NO_AUTO_UPDATE=1 >> "$GITHUB_ENV"
               core=$(brew --repository homebrew/core)
-              if [ ! -d "$core/.git" ]; then
-                git init -q "$core"
-                git -C "$core" remote add origin https://github.com/Homebrew/homebrew-core.git
+              # The hosted image carries local formula edits. Keep that checkout intact.
+              if [ -e "$core" ]; then
+                mv "$core" "$RUNNER_TEMP/homebrew-core-from-image"
               fi
+              git init -q "$core"
+              git -C "$core" remote add origin https://github.com/Homebrew/homebrew-core.git
               core_rev=404bf05dee174314cbaacca2163cc5be387ae99b
               git -C "$core" fetch -q --depth=1 https://github.com/Homebrew/homebrew-core.git "$core_rev"
               git -C "$core" checkout -q --detach "$core_rev"

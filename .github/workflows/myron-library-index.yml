@@ -32,7 +32,20 @@ jobs:
           git init -q "$RUNNER_TEMP/index-upstream"
           git -C "$RUNNER_TEMP/index-upstream" fetch -q --depth 1 https://github.com/UniXNU/UniXNU.git 04573c510c5fd4892ca6948739389141cc9e05f5
           git -C "$RUNNER_TEMP/index-upstream" checkout -q --detach FETCH_HEAD
-          brew install blacktop/tap/ipsw
+          arch=$(uname -m)
+          case "$arch" in
+            x86_64) digest=0f82aeafebfef4bba914cc833b11e6d0fd98c4f03e39a41a6ff4311af84f17ac ;;
+            arm64) digest=90caa8d3becd4c3dac2ba6b4c72bc9ae26d79f7733be59e541583cc678ad5a77 ;;
+            *) exit 1 ;;
+          esac
+          archive="$RUNNER_TEMP/index-ipsw.tgz"
+          curl -fsSL --retry 3 -o "$archive" "https://github.com/blacktop/ipsw/releases/download/v3.1.757/ipsw_3.1.757_macOS_${arch}_extras.tar.gz"
+          printf '%s  %s\n' "$digest" "$archive" | shasum -a 256 -c -
+          mkdir "$RUNNER_TEMP/index-tools"
+          tar -xzOf "$archive" ipsw > "$RUNNER_TEMP/index-tools/ipsw"
+          chmod 755 "$RUNNER_TEMP/index-tools/ipsw"
+          "$RUNNER_TEMP/index-tools/ipsw" version
+          echo "$RUNNER_TEMP/index-tools" >> "$GITHUB_PATH"
       - name: Inspect original system resources without rebuilding XNU
         env:
           WALLPAPER_REVIEW: ${{ github.event.head_commit.message == 'Inspect original myron wallpaper assets' }}

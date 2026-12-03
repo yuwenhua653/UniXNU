@@ -41,8 +41,9 @@ with tempfile.TemporaryDirectory() as tmp:
  except ValueError:pass
  else:raise AssertionError('Symlink cache accepted')
 board=tomllib.loads((device/'board.toml').read_text())
-assert board['adt']['chosen']['u32']['display-scale']==board['adt']['product']['u32']['artwork-scale-factor']==3
-assert board['adt']['product']['u32']['artwork-device-subtype']==2556
+assert board['adt']['chosen']['u32']['display-scale']==3
+assert board['adt']['product']['u32']['artwork-scale-factor']==2
+assert board['adt']['product']['u32']['artwork-device-subtype']==1792
 assert board['adt']['product']['string']['compatible-device-fallback']=='iPhone11,8'
 subprocess.run([__import__('sys').executable,str(here.parent/'tests/test_myron_wallpaper_catalog.py')],check=True)
 subprocess.run([__import__('sys').executable,str(here.parent/'tests/test_myron_poster_attributes.py'),

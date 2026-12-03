@@ -3,11 +3,10 @@
 This change fixes source-level gaps found after the confirmed desktop boot on
 45008031354. Phone validation is still required; host tests are not a phone result.
 
-* Presentation pairs chosen display-scale=3, artwork-scale=3 and 2556 phone
-  artwork. Actual GOP size/stride, FT3683 normalized coordinates, original
-  display submission/retirement gates, N104 security donor and synchronous
-  backboard compositor remain unchanged. Final embedded ADT checks use the
-  same values; only MobileGestalt answer caches are removed from the newly prepared seed. The status-bar placement still needs a phone comparison.
+* The myron panel and touch geometry use 3x display scaling. The iPhone 11 resource
+  profile uses 2x artwork, subtype 1792 and the iPhone11,8 fallback. The packaging
+  check resolves wallpaper 7565 against its 414w-896h@2x resource class and
+  checks the CAML image references on the mounted N104 system.
 * A separate consumer-control HID service reports physical Power (usage 0x30).
   It uses the retained 207-slot IOHIDDevice ABI already used by FT3683, with
   its own timer/workloop, 20 ms samples and two-sample debounce. Reads use

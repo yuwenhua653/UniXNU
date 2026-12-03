@@ -421,7 +421,7 @@ def main():
            'Wrong mounted OS build')
    board = tomllib.loads((a.device/'board.toml').read_text())
    fallback = board['adt']['product']['string']['compatible-device-fallback']
-   details = verify_default_wallpaper(os_root,fallback,inspect_layers=True)
+   details = verify_default_wallpaper(os_root,fallback,artwork=board['adt']['product']['u32'],decode_images=True)
    bundle = plistlib.loads((os_root/'Applications/PosterBoard.app/Info.plist').read_bytes())
    details.update(os_build=volume.BUILD, poster_bundle=bundle['CFBundleIdentifier'])
    (out/'myron-wallpaper-assets.json').write_text(json.dumps(details,indent=2)+'\n')

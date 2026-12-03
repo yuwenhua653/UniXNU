@@ -163,19 +163,15 @@ prelink=u/'kits/XnuPrelink'""")
         '            with self.subTest(ephemeral=value),self.assertRaises(AssertionError):\n'
         '                validate(adt(True,ephemeral=value),reference,OS)\n\n'
         '    def test_staging_names_args_and_existing_output(self):')
-    # @3x phone presentation on the actual 1200x2608 GOP; no cropped canvas or
-    # coordinate rescaling. Keep N104's stock resource fallback: its iPhone OS
-    # volume contains the common wallpaper, but none of the Pro-only defaults.
-    p=d/'board.toml'
-    for old,new in [('"display-scale" = 2','"display-scale" = 3'),('artwork-scale-factor = 2','artwork-scale-factor = 3'),
-                    ('artwork-device-subtype = 1792','artwork-device-subtype = 2556')]:replace(p,old,new)
-
+    # The GOP/UI uses 3x. The N104 system ships N104 artwork in a different class.
+    replace(d/'board.toml','"display-scale" = 2','"display-scale" = 3')
     shutil.copyfile(here/'wallpaper_catalog.py',d/'wallpaper_catalog.py')
     replace(d/'prepare_userland.py', "            checkpoint('original-userland',evidence)",
         "            from wallpaper_catalog import verify_default_wallpaper\n"
         "            board_profile=tomllib.loads(Path(__file__).with_name('board.toml').read_text())\n"
         "            fallback=board_profile['adt']['product']['string']['compatible-device-fallback']\n"
-        "            evidence['default_wallpaper']=verify_default_wallpaper(os_volume['path'],fallback)\n"
+        "            artwork=board_profile['adt']['product']['u32']\n"
+        "            evidence['default_wallpaper']=verify_default_wallpaper(os_volume['path'],fallback,artwork=artwork,decode_images=True)\n"
         "            checkpoint('original-userland',evidence)")
     from kernel_transport_integration import apply as apply_kernel_transport
     apply_kernel_transport(d,replace)

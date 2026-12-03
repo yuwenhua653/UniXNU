@@ -9,8 +9,8 @@ concurrency:
   cancel-in-progress: false
 jobs:
   index:
-    if: github.event.head_commit.message == 'Index original myron system libraries' || github.event.head_commit.message == 'Build myron iOS27 GPU userspace' || github.event.head_commit.message == 'Build myron device-bound iOS 27 package' || github.event.head_commit.message == 'Inspect original myron wallpaper assets'
-    runs-on: ${{ github.event.head_commit.message == 'Inspect original myron wallpaper assets' && 'macos-26-intel' || 'macos-26' }}
+    if: github.event.head_commit.message == 'Index original myron system libraries' || github.event.head_commit.message == 'Build myron iOS27 GPU userspace' || github.event.head_commit.message == 'Build myron device-bound iOS 27 package' || github.event.head_commit.message == 'Inspect original myron wallpaper assets' || github.event.head_commit.message == 'Inspect original myron wallpaper datastore'
+    runs-on: ${{ startsWith(github.event.head_commit.message, 'Inspect original myron wallpaper') && 'macos-26-intel' || 'macos-26' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -49,12 +49,14 @@ jobs:
       - name: Inspect original system resources without rebuilding XNU
         env:
           WALLPAPER_REVIEW: ${{ github.event.head_commit.message == 'Inspect original myron wallpaper assets' }}
+          STORE_REVIEW: ${{ github.event.head_commit.message == 'Inspect original myron wallpaper datastore' }}
         run: |
           set -euo pipefail
           index_python="$(python3 -c 'import sys; print(sys.executable)')"
           index_ipsw="$(python3 -c 'import pathlib, shutil; print(pathlib.Path(shutil.which("ipsw")).resolve())')"
           index_mode=()
           if [[ "$WALLPAPER_REVIEW" == "true" ]]; then index_mode+=(--wallpaper-assets); fi
+          if [[ "$STORE_REVIEW" == "true" ]]; then index_mode+=(--poster-store); fi
           sudo -n "$index_python" myron27-library-index.py --device "$RUNNER_TEMP/myron-iphone27/device/myron27" --upstream "$RUNNER_TEMP/index-upstream" --work "$RUNNER_TEMP/index-private" --output "$RUNNER_TEMP/index-public" --archive-tool "$index_ipsw" ${index_mode[@]+"${index_mode[@]}"}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:

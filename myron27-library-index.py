@@ -345,7 +345,7 @@ def write_async_options(cache, image, starts, names, path):
  path.with_name('hosted-context-options.json').write_text(json.dumps(dict(events=events,possible_writers={hex(k):v for k,v in uses.items()}),indent=2)+'\n')
  path.write_text(json.dumps(dict(uuid=image['uuid'],possible_keys=sorted(set(direct.values())),indirect_slots={hex(a):v for a,v in slots.items()},functions=result),indent=2)+'\n')
 
-def write_posterboard_queries(cache, path):
+def write_posterboard_queries(cache, path, *, store_only=False):
  """Bounded static attribution for the repeated 24A446 wallpaper trap."""
  from bisect import bisect_right
  from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
@@ -357,6 +357,35 @@ def write_posterboard_queries(cache, path):
  for address,name,_ in cache.symbols(image,strict=False):
   if name and name!='<redacted>':names.setdefault(address,set()).add(name)
  decoder=Cs(CS_ARCH_ARM64,CS_MODE_ARM);decoder.detail=True;rows=[]
+ if store_only:
+  # Resolve only original resource names, migration diagnostics and API calls.
+  # No user Data or original instruction bytes enter this report.
+  methods=(
+   '+[NSURL(PBFAdditions) pbf_dataStoreURLForBaseURL:version:]',
+   '+[NSURL(PBFAdditions) pbf_dataStoreSQLiteDatabaseURLForBaseURL:version:]',
+   '+[NSURL(PBFAdditions) pbf_dataStoreSQLiteDatabaseURLForDataStoreURL:]',
+   '+[PBFPosterModelStoreCoordinator expectedFileProtection]',
+   '-[NSURL(PBFUtilities) pbf_setFileProtection:error:]',
+   '-[NSURL(PBFUtilities) pbf_fileProtectionType]',
+   '-[PBFPosterExtensionDataStoreMigrator validateDataStoreIntegrity:]',
+   '-[PBFPosterExtensionDataStoreMigrator isDataStoreUpToDateForCurrentVersion]',
+   '-[PBFPosterExtensionDataStoreMigrator _mostUpToDateValidDataStoreToMigrateFrom]',
+   '-[PBFPosterExtensionDataStoreMigrator migrateDataStoreToCurrentVersion:]',
+   '+[PBFPosterExtensionDataStoreMigrator migrateDataStoreAtBaseURL:fromVersion:toVersion:cleanupAfterMigrationSucceeds:error:]',
+   '-[PBFPosterExtensionDataStoreXPCServiceGlue _lock_fixFileProtections]')
+  for method in methods:
+   hits=[addr for addr,labels in names.items() if method in labels]
+   if len(hits)!=1 or hits[0] not in starts:raise ValueError('Unresolved donor method: '+method)
+   start=hits[0]; end=starts[bisect_right(starts,start)]
+   if end<=start or end-start>65536:raise ValueError('Unexpected method span: '+method)
+   refs=[]
+   for lo in range(start,end,2048):
+    for offset,value in setup_method_flow(cache,image,decoder,names,lo,min(end,lo+2048),string_limit=384):
+     if ' -> ' not in value and not value.startswith('call 0x'):
+      refs.append([hex(lo-start+int(offset,16)),value])
+   rows.append(dict(method=method,offset=hex(start-base),size=end-start,references=refs))
+  path.write_text(json.dumps(dict(uuid=expected,methods=rows,runtime_observation=False),indent=2)+'\n')
+  return
  for offset in (0x266858,0x6be84,0x6a4b0):
   pc=base+offset;index=bisect_right(starts,pc)-1
   if index<0 or index+1>=len(starts) or not starts[index]<=pc<starts[index+1]:
@@ -385,6 +414,7 @@ def main():
  for key in ('device','upstream','work','output','archive-tool'):p.add_argument('--'+key,type=Path,required=True)
  p.add_argument('--apfs-growth',action='store_true')
  p.add_argument('--wallpaper-assets', action='store_true', help='Inspect the selected OS wallpaper and its asset references')
+ p.add_argument('--poster-store', action='store_true', help='Inspect the pinned wallpaper store migration and resource names only')
  a=p.parse_args();work=a.work.resolve();out=a.output.resolve()
  if sys.platform!='darwin' or os.geteuid()!=0:raise ValueError('Requires read-only macOS image inspection')
  if work.exists() or out.exists():raise ValueError('Require fresh directories')
@@ -445,6 +475,10 @@ def main():
  with volume.attached(image,work/'mount',True) as mounted:
   require(mounted['uuid']==extract.SYSTEMOS[0],'Wrong original volume UUID')
   with symbolicate.CacheSet(mounted['path']/'System/Library/Caches/com.apple.dyld') as cache:
+   if a.poster_store:
+    write_posterboard_queries(cache,out/'poster-store.json',store_only=True)
+    print('PASS original PosterBoard store and migration API metadata',flush=True)
+    return
    if a.apfs_growth:
     summary=load('myron27-apfs-grow-analysis').write_cache(cache,out/'apfs-growth-api.json',sys.modules[__name__])
     summary.update(source_volume=raw,source_commit=os.environ.get('GITHUB_SHA'),kernel_built=False,phone_accessed=False)

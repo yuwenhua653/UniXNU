@@ -38,7 +38,7 @@ int PE_initialize_console(void *,int);
     if a.target_cc:
         import struct
         (root/'cross').mkdir()
-        (root/'cross/string.h').write_text('#include <stddef.h>\nvoid *memset(void *,int,size_t);\nint strcmp(const char *,const char *);\nsize_t strlen(const char *);\n')
+        (root/'cross/string.h').write_text('#include <stddef.h>\nvoid *memset(void *,int,size_t);\nint strcmp(const char *,const char *);\nsize_t strlen(const char *);\nchar *strchr(const char *,int);\nint memcmp(const void *,const void *,size_t);\n')
         # Xcode clang otherwise injects the host macOS SDK into an iPhone target.
         # Use only compiler builtin headers and explicit test fixtures on every host.
         resource=Path(subprocess.check_output([a.target_cc,'-print-resource-dir'],text=True).strip()).resolve()
@@ -448,13 +448,16 @@ int main(void) {
  struct boot_progress_exit_trace bb_trace={0};
  bb_trace.count=2;bb_trace.frames[0]=0x5678;bb_trace.frames[1]=0x9abc;bb_trace.cache_slide=0x1000;
  myron_desktop_exit(1,22,5,2,5,6,1,0x5678,long_description,sizeof long_description,&bb_trace);
- myron_desktop_exit(2,99,0,0,0,0,0,0,NULL,0,&bb_trace);
+ myron_desktop_exit(3,99,0,0,0,0,0,0,NULL,0,&bb_trace);
  used=myron_boot_log_snapshot(snap,sizeof snap);
  assert(used<sizeof snap && strstr(snap,"[first SpringBoard exit]") && strstr(snap,"[first backboardd exit]"));
  assert(strstr(snap,"pid=0x000000000000001d") && strstr(snap,"pid=0x0000000000000016"));
  assert(strstr(snap,"exit_frame=0x0000000000001234") && strstr(snap,"exit_frame=0x0000000000005678"));
  assert(strstr(snap,"exit_thread_exception=0x0000000000000006"));
  assert(strlen(desktop_exits[1].description)==512 && desktop_exits[0].pid==29);
+ myron_desktop_exit(2,44,6,2,6,0,0,0,"poster test",sizeof("poster test")-1,&bb_trace);
+ used=myron_boot_log_snapshot(snap,sizeof snap);
+ assert(strstr(snap,"[first abnormal PosterBoard exit]") && strstr(snap,"description=poster test\n"));
  // Only this known QuartzCore abort supplies a printable spec and NSError.
  assert(!strstr(snap,"pipeline_payload_"));
  myron_compositor_exit_payload(NULL,0,0);

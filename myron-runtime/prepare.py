@@ -2,6 +2,7 @@
 """Apply reviewed board runtime integration after the immutable base overlays."""
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 
 def replace(path, old, new):
@@ -191,5 +192,13 @@ prelink=u/'kits/XnuPrelink'""")
     apply_compute_profile(root)
     from poster_attributes import apply as apply_poster_attributes
     apply_poster_attributes(d, replace)
+    subprocess.run(['patch','-s','-F','0','-p1','-i',str(here/'myron-desktop-latency.patch')],
+                   cwd=root,check=True)
+    for name in ('MyronSettingsHistory.h','MyronPosterIO.h'):
+        shutil.copyfile(here/name,d/'package'/name)
+    patches=d/'patches/xnu'
+    shutil.copyfile(here/'myron-poster-io.patch',patches/'myron-poster-io.patch')
+    with (patches/'series').open('a') as series:
+        series.write('myron-poster-io.patch\n')
 
 if __name__=='__main__':apply(Path(sys.argv[1]))

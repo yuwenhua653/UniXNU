@@ -1,0 +1,275 @@
+--- a/device/myron27/display/MyronDisplayProbe.cpp
++++ b/device/myron27/display/MyronDisplayProbe.cpp
+@@ -42,6 +42,7 @@
+ static uint32_t refreshHz,refreshNotifications,refreshIdlePolls;
+ static uint32_t scanoutMapRequest,copySamples,copyPaths[4];
+ static uint32_t transferNotReady[7],handoffObservation;
++static uint32_t shortFencePolls, mediumFencePolls, longFencePolls;
+ static uint64_t copyLastTicks,copyMaxTicks,copyTotalTicks,copyTotalBytes,copyCounterHz;
+ }
+ static IOService *activeDisplay, *activeNub;
+@@ -86,6 +87,13 @@
+             transferNotReady[4],transferNotReady[5],transferNotReady[6],handoffObservation);
+         if(n>0)used+=(size_t)n<cap-used?(size_t)n:cap-used-1;
+     }
++    if(used<cap-1) {
++        n=snprintf(out+used,cap-used,"display_fence_polls us200=%u us500=%u us1000=%u\n",
++            __atomic_load_n(&shortFencePolls,__ATOMIC_RELAXED),
++            __atomic_load_n(&mediumFencePolls,__ATOMIC_RELAXED),
++            __atomic_load_n(&longFencePolls,__ATOMIC_RELAXED));
++        if(n>0)used+=(size_t)n<cap-used?(size_t)n:cap-used-1;
++    }
+     for(unsigned i=0;i<sizeof(firstOpens)/sizeof(firstOpens[0]) && used<cap-1;++i) {
+         const DisplayOpen &entry=firstOpens[i];
+         if(!__atomic_load_n(&entry.ready,__ATOMIC_ACQUIRE))continue;
+@@ -156,6 +164,11 @@
+ extern "C" void native_legacy_frame_colors_observed(const uint32_t *,const uint64_t *,uint64_t) {}
+ extern "C" void native_legacy_surface_rejected(uint64_t,uint64_t,uint32_t,uint32_t,uint64_t,uint64_t,uint64_t) {}
+ extern "C" void myron_display_mapping_observed(unsigned mode) {scanoutMapRequest=mode;}
++extern "C" void myron_display_fence_poll(unsigned delayUs) {
++    uint32_t *counter = delayUs == 200 ? &shortFencePolls :
++                        delayUs == 500 ? &mediumFencePolls : &longFencePolls;
++    __atomic_fetch_add(counter,1,__ATOMIC_RELAXED);
++}
+ extern "C" void myron_display_not_ready(unsigned site) {if(site && site<=7)++transferNotReady[site-1];}
+ extern "C" void myron_display_copy_path_observed(unsigned path) {if(path<4)++copyPaths[path];}
+ extern "C" void native_legacy_copy_timing_observed(uint64_t ticks,uint64_t bytes) {
+--- a/device/myron27/display/NativeLegacyDisplay.cpp
++++ b/device/myron27/display/NativeLegacyDisplay.cpp
+@@ -47,6 +47,7 @@
+ extern "C" void myron_boot_progress_cancel_scanout(void);
+ extern "C" void native_legacy_transfer_observed(IOReturn,const void *,uint64_t);
+ extern "C" void native_legacy_copy_timing_observed(uint64_t ticks,uint64_t bytes);
++extern "C" void myron_display_fence_poll(unsigned delayUs);
+ extern "C" void myron_display_mapping_observed(unsigned);
+ extern "C" void myron_display_not_ready(unsigned);
+ extern "C" void myron_display_copy_path_observed(unsigned);
+@@ -406,7 +407,7 @@
+     // A provider's failed query is not completion. Poll without blocking the display work loop;
+     // a slow GPU leaves the previous frame on screen until completion or family cancellation.
+     bool traceGpuComplete=false;
+-    bool gpuWrote(const OriginalLegacySwapRequest *request) {
++    bool gpuWrote(const OriginalLegacySwapRequest *request,bool pollOnly=false) {
+         traceGpuComplete=false;
+         if(fenceFor!=request) {
+             fenceFor=request;fenceTarget=0;fenceSince=0;fenceCaptured=false;fenceSlow=false;
+@@ -423,6 +424,9 @@
+             fenceTarget=submitted;fenceCaptured=true;
+         }
+         if(known && int32_t(retired-fenceTarget)>=0) {
++            // The timer cannot present. Keep the original target for the
++            // ordinary queue gate, which rechecks it after validating the head.
++            if(pollOnly)return true;
+             traceGpuComplete=true;
+             gpuTraceEvent(GpuTraceDisplayFence,0,traceId(request),1,fenceTarget,submitted,retired,0,detail[0],detail[1],detail[2]);
+             if(fenceSince)note(3,-1,request);
+@@ -443,11 +447,23 @@
+             fenceSlow=true;
+         }
+         gpuTraceEvent(GpuTraceDisplayFence,0,traceId(request),known?3:4,fenceTarget,submitted,retired,ns,detail[0],detail[1],detail[2]);
+-        fenceTimer->setTimeoutUS(200);
++        // An unfinished producer can take several refresh intervals. Keep the
++        // short-frame latency, then give the work loop time for other clients.
++        unsigned delayUs = 200;
++        if (ns >= 8000000) delayUs = 1000;
++        else if (ns >= 2000000) delayUs = 500;
++        fenceTimer->setTimeoutUS(delayUs);
++        myron_display_fence_poll(delayUs);
+         return false;
+     }
+     static void fenceFired(OSObject *owner,IOTimerEventSource *) {static_cast<NativeLegacyDisplay *>(owner)->fenceTick();}
+-    void fenceTick() {if(!fenceFor)return;transferred=false;kickSwapQueue();}
++    void fenceTick() {
++        if(!fenceFor)return;
++        const OriginalLegacySwapRequest *head=pendingSwapRequest();
++        if(head==fenceFor && isValidated(head) && !gpuWrote(head,true))return;
++        transferred=false;
++        kickSwapQueue();
++    }
+     static void latchFired(OSObject *owner,IOTimerEventSource *) {static_cast<NativeLegacyDisplay *>(owner)->latchTick();}
+     void latchTick() {
+         if(!latchRequest)return;
+--- a/device/myron27/display/test_display_transport.py
++++ b/device/myron27/display/test_display_transport.py
+@@ -13,7 +13,8 @@
+     text=(HERE/'NativeLegacyDisplay.cpp').read_text()
+     start=text.index('    bool gpuWrote(')
+     end=text.index('    static void fenceFired',start)
+-    return text[start:end]
++    tick=text.index('    void fenceTick()',end)
++    return text[start:end]+text[tick:text.index('    static void latchFired',tick)]
+ 
+ class TransportTests(unittest.TestCase):
+     def test_device_sdk_overrides_host_sdk(self):
+@@ -109,13 +110,24 @@
+ static void absolutetime_to_nanoseconds(uint64_t t,uint64_t *out){*out=t;}
+ enum {GpuTraceDisplayFence=1};
+ template<class... T> static void gpuTraceEvent(unsigned,unsigned,T...){++traces;}
+-struct Timer {unsigned polls=0;void setTimeoutUS(unsigned us){assert(us==200);++polls;}};
++static unsigned observedDelay;
++static void myron_display_fence_poll(unsigned us){observedDelay=us;}
++struct Timer {unsigned polls=0,delay=0;void setTimeoutUS(unsigned us){delay=us;++polls;}};
+ struct Display {
+     bool traceGpuComplete=true,fenceCaptured=false,fenceSlow=false;
+     const OriginalLegacySwapRequest *fenceFor=nullptr;
+     uint32_t fenceTarget=0;uint64_t fenceSince=0;
+     Timer timer;Timer *fenceTimer=&timer;unsigned stats=0,notes=0;
+     bool startFenceTimer(){return fenceTimer!=nullptr;}
++    const OriginalLegacySwapRequest *head=nullptr;
++    bool valid=true,transferred=true,advance=false;
++    unsigned kicks=0,presented=0;
++    const OriginalLegacySwapRequest *pendingSwapRequest(){return head;}
++    bool isValidated(const OriginalLegacySwapRequest *){return valid;}
++    void kickSwapQueue(){
++        ++kicks;if(advance)++submitted;
++        if(head && valid && gpuWrote(head))++presented;
++    }
+     void stat(unsigned){++stats;}
+     void note(unsigned,int,const OriginalLegacySwapRequest *){++notes;}
+     uint64_t traceId(const OriginalLegacySwapRequest *r){return r->id;}
+@@ -133,7 +145,35 @@
+     known=false;assert(!d.gpuWrote(&b));assert(!d.traceGpuComplete && !d.fenceCaptured);
+     known=true;submitted=20;retired=19;assert(!d.gpuWrote(&b));
+     assert(d.fenceTarget==20);retired=20;assert(d.gpuWrote(&b));assert(d.traceGpuComplete);
++    submitted=21;retired=20;
++    const uint64_t start=clockNow,ready=start+155694000;
++    const unsigned first=d.timer.polls;
++    while(clockNow<ready) {
++        assert(!d.gpuWrote(&a) && !d.traceGpuComplete && d.fenceTarget==21);
++        uint64_t elapsed=clockNow-start;
++        assert(d.timer.delay==(elapsed<2000000?200:elapsed<8000000?500:1000));
++        assert(observedDelay==d.timer.delay);
++        clockNow+=uint64_t(d.timer.delay)*1000;
++    }
++    retired=21;assert(d.gpuWrote(&a) && d.traceGpuComplete);
++    assert(d.timer.polls-first==170 && clockNow-ready<1000000);
++    // A head change after a long pending query starts a fresh short deadline.
++    known=false;assert(!d.gpuWrote(&a));clockNow+=9000000;
++    assert(!d.gpuWrote(&a) && d.timer.delay==1000);
++    assert(!d.gpuWrote(&b) && d.timer.delay==200 && !d.fenceCaptured);
+     present=false;queries=0;assert(d.gpuWrote(&a));assert(!d.traceGpuComplete && !queries);
++    Display timer;present=known=true;submitted=70;retired=69;timer.head=&a;
++    assert(!timer.gpuWrote(&a));timer.fenceTick();
++    assert(!timer.kicks && timer.transferred && timer.fenceTarget==70);
++    known=false;timer.fenceTick();assert(!timer.kicks && !timer.presented);
++    retired=70;known=true;timer.advance=true;timer.fenceTick();
++    assert(timer.kicks==1 && timer.presented==1 && submitted==71 && !timer.fenceFor);
++    timer.fenceTick();assert(timer.kicks==1);
++    timer.advance=false;timer.head=&b;assert(!timer.gpuWrote(&b));
++    timer.head=nullptr;timer.fenceTick();
++    assert(timer.kicks==2 && timer.presented==1);
++    timer.head=&a;timer.valid=false;timer.fenceTick();
++    assert(timer.kicks==3 && timer.presented==1);
+     return 0;
+ }
+ '''.replace('METHOD',fence_method())
+--- a/device/myron27/package/BootProcessProbe.c
++++ b/device/myron27/package/BootProcessProbe.c
+@@ -37,6 +37,7 @@
+ // boot-ui-follow=1: follow a wait chain by pid. follow_pid[0] is the process the SpringBoard slot sends to (traced in slot 4, role U),
+ // follow_pid[1] the one that process sends to (traced in slot 1, role B); 0 = nothing to follow.
+ static unsigned follow_enabled;
++static unsigned preferences_seen;
+ static int follow_pid[2];
+ // SpringBoard and backboardd keep their own slots (2, 3) even when the chain leads to them.
+ static int followed_slot(proc_t p) {
+@@ -49,6 +50,10 @@
+ static int selected(proc_t p,void *arg) {
+  (void)arg;
+  const char *name=proc_best_name(p);
++ // Setup keeps its normal slot through the first-run assistant. Switch only
++ // between passes, so rows from the two processes can never be combined.
++ if(!preferences_seen && !follow_enabled && trace_slot[4] &&
++    !strcmp(targets[4],"Setup") && !strcmp(name,"Preferences"))preferences_seen=1;
+  for(unsigned i=0;i<10;++i)if(!strcmp(name,targets[i]))return 1;
+  return proc_pid(p)==0 || followed_slot(p)<10;
+ }
+@@ -125,6 +130,7 @@
+    if(second>=0)follow_pid[1]=first>0 && second!=first?second:0;
+   }
+  }
++ if(preferences_seen && !follow_enabled && !strcmp(targets[4],"Setup"))targets[4]="Preferences";
+  for(unsigned i=0;i<10;++i)snprintf(capture_rows[i],120,"%.17s: absent from this process pass",targets[i]);
+  capture_seen=0;
+  if(boot_ui_trace_begin)boot_ui_trace_begin();
+--- a/device/myron27/package/BootUiTraceProbe.c
++++ b/device/myron27/package/BootUiTraceProbe.c
+@@ -238,8 +238,12 @@
+  if(space)is_release(space);
+  vm_map_deallocate(map);boot_ui_trace_phase=1;
+ }
++#include "MyronSettingsHistory.h"
+ void boot_ui_trace_publish(void) {
+  if(!__atomic_exchange_n(&trace_lock,1,__ATOMIC_ACQUIRE)) {
++  if(!strcmp(draft_names[3],"Preferences") && draft_main[3].pid>0 &&
++     (unsigned)draft_main[3].pid==draft_pid[3])
++   myron_observe_settings(&draft_main[3], &hot_draft[3][0], mach_absolute_time());
+   published=draft;memcpy(published_main,draft_main,sizeof(draft_main));memcpy(hot_published,hot_draft,sizeof(hot_draft));memcpy(trap_published,trap_draft,sizeof(trap_draft));memcpy(cpu_published,cpu_draft,sizeof(cpu_draft));memcpy(published_pid,draft_pid,sizeof(draft_pid));
+   memcpy(published_slide,draft_slide,sizeof(draft_slide));memcpy(published_names,draft_names,sizeof(draft_names));
+   published_busy=draft_busy;published_omitted=draft_omitted;
+--- a/device/myron27/package/MyronLogSnapshot.h
++++ b/device/myron27/package/MyronLogSnapshot.h
+@@ -18,13 +18,13 @@
+  uint64_t reason, code, subcode;
+  char description[513];
+  struct boot_progress_exit_trace trace;
+-} desktop_exits[2];
++} desktop_exits[3];
+ 
+ void myron_desktop_exit(unsigned slot, int pid, int status, unsigned ns, uint64_t reason,
+                             unsigned exception, uint64_t code, uint64_t subcode,
+                             const char *description, unsigned bytes,
+                             const struct boot_progress_exit_trace *trace) {
+- if (slot >= 2) return;
++ if (slot >= 3) return;
+  desktop_exits[slot].pid = (unsigned)pid;
+  desktop_exits[slot].status = (unsigned)status;
+  desktop_exits[slot].ns = ns;
+@@ -42,13 +42,16 @@
+  __atomic_store_n(&desktop_exits[slot].ready, 1, __ATOMIC_RELEASE);
+ }
+ #include "MyronPosterAttributes.h"
++#include "MyronPosterIO.h"
+ size_t myron_boot_log_snapshot(char *out,size_t cap) {
+  if(!out || !cap)return 0;
+  size_t at=0;out[0]=0;
+  log_text(out,cap,&at,"[evidence] Source/request data are not root-cause proof.\n");
+- for (unsigned slot = 0; slot < 2; ++slot) {
++ static const char *const exit_labels[] = {"[first SpringBoard exit]\n", "[first backboardd exit]\n",
++                                          "[first abnormal PosterBoard exit]\n"};
++ for (unsigned slot = 0; slot < 3; ++slot) {
+   if (!__atomic_load_n(&desktop_exits[slot].ready, __ATOMIC_ACQUIRE)) continue;
+-  log_text(out,cap,&at,slot == 0 ? "[first SpringBoard exit]\n" : "[first backboardd exit]\n");
++  log_text(out,cap,&at,exit_labels[slot]);
+   log_number(out,cap,&at,"pid=",desktop_exits[slot].pid);
+   log_number(out,cap,&at,"wait_status=",desktop_exits[slot].status);
+   log_number(out,cap,&at,"namespace=",desktop_exits[slot].ns);
+@@ -74,6 +77,7 @@
+  log_number(out,cap,&at,"scanout_release_calls=",__atomic_load_n(&scanout_release_calls,__ATOMIC_RELAXED));
+  log_number(out,cap,&at,"scanout_release_status=",(uint32_t)myron_scanout_release_status);
+  myron_log_poster_attrs(out,cap,&at);
++ myron_log_poster_io(out,cap,&at);
+  log_number(out,cap,&at,"first_reboot=",__atomic_load_n(&reboot_first,__ATOMIC_ACQUIRE));
+  for(unsigned i=0;i<4;++i)if(__atomic_load_n(&reboot_ready[i],__ATOMIC_ACQUIRE)) {
+   const struct myron_reboot_request *r=&reboot_requests[i];
+--- a/device/myron27/package/MyronProcessLog.c
++++ b/device/myron27/package/MyronProcessLog.c
+@@ -11,6 +11,7 @@
+ extern volatile unsigned boot_process_attempts,boot_process_busy;
+ extern volatile unsigned boot_ui_trace_phase,boot_ui_trace_index;
+ extern unsigned boot_ui_trace_role_rows(unsigned,char (*)[120],unsigned,unsigned);
++extern unsigned myron_settings_rows(unsigned,char (*)[120],unsigned);
+ static char rows[40][120]; // one reader, the existing persistent log worker
+ static void append(char *out,size_t cap,size_t *at,const char *s) {
+     while(*s && *at+1<cap)out[(*at)++]=*s++;
+@@ -29,6 +30,10 @@
+     for(unsigned i=0;i<10;++i) {
+         append(out,cap,&at,boot_process_rows[i]);append(out,cap,&at,"\n");
+     }
++    for(unsigned run=0;run<2;++run) {
++        unsigned n=myron_settings_rows(run,rows,40);
++        for(unsigned i=0;i<n;++i){append(out,cap,&at,rows[i]);append(out,cap,&at,"\n");}
++    }
+     // Fair bounded rows per role; unrelated daemon output cannot evict them.
+     for(unsigned role=0;role<4;++role) {
+         snprintf(head,sizeof head,"[process stack role %u]\n",role);

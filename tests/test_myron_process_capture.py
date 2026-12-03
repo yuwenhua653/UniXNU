@@ -37,6 +37,15 @@ with tempfile.TemporaryDirectory() as tmp:
             body=source[source.index('char boot_process_rows'):]
             main=main.replace('boot_process_capture();','capture_and_snapshot();').replace(
                 'static void capture_and_snapshot(void){capture_and_snapshot();','static void capture_and_snapshot(void){boot_process_capture();')
+            handover=r'''
+ follow_enabled=0;follow_pid[0]=follow_pid[1]=0;targets[4]="Setup";trace_slot[4]=1;preferences_seen=0;
+ procs[0]=(struct proc){"Setup",71,&task};procs[1]=(struct proc){"Preferences",73,&task};procCount=2;
+ unsigned focus_calls=trace_calls[4];capture_and_snapshot();
+ assert(strstr(boot_process_rows[4],"Setup p71") && trace_calls[4]==focus_calls+1);
+ capture_and_snapshot();
+ assert(strstr(boot_process_rows[4],"Preferences p73") && trace_calls[4]==focus_calls+2);
+'''
+            main=main.replace('puts("PASS:',handover+'puts("PASS:',1)
         else:
             body=source[source.index('static struct bt_entry samples'):source.index('// One kernel thread found')]
             # Upstream's main-thread formatter gained a kernel-state row. Keep
@@ -46,6 +55,30 @@ with tempfile.TemporaryDirectory() as tmp:
             prefix+='#define VM_KERNEL_UNSLIDE(x) (x)\n#define VM_KERNEL_UNSLIDE_OR_PERM(x) (x)\n'
 
             checks=r"""
+ {
+  struct bt_main settings={0}; struct bt_hotrow active={0};
+  char history[40][120]; const uint64_t base=10000;
+  settings.pid=73;settings.slide=0x123;settings.image=0x2000;
+  settings.entry.peer=31;settings.entry.pc=0x3456;settings.frames[1]=0xabcd;
+  active.tid=91;active.rate=85;active.pc=0x4567;active.frames[0]=0x789a;
+  for(unsigned s=0;s<=70;s+=2) {
+   if(s==44)active.rate=210;
+   myron_observe_settings(&settings,&active,base+(uint64_t)s*1000000000);
+  }
+  assert(settings_runs[0].count==6 && settings_runs[0].peak.age==44);
+  assert(settings_runs[0].samples[1].age==6 && settings_runs[0].samples[5].age==60);
+  boot_ui_trace_begin();boot_ui_trace_publish();
+  unsigned nh=myron_settings_rows(0,history,40);
+  assert(nh==29 && strstr(history[0],"pid=73") && strstr(history[1],"peer=31"));
+  assert(strstr(history[25],"peak_s=44") && strstr(history[27],"switches_per_s=210"));
+  assert(!myron_settings_rows(2,history,40));
+  trace_lock=1;assert(!myron_settings_rows(0,history,40));trace_lock=0;
+  settings.pid=74;myron_observe_settings(&settings,&active,base);
+  myron_observe_settings(&settings,&active,base+61000000000ull);
+  assert(settings_runs[1].count==2 && settings_runs[1].samples[1].age==61);
+  settings.pid=75;myron_observe_settings(&settings,&active,base);
+  assert(settings_runs[0].pid==73 && settings_runs[1].pid==74);
+ }
  {
   struct bt_entry sample={0};
   struct bt_hotrow hot={0};
@@ -78,6 +111,9 @@ volatile unsigned boot_process_passes,boot_process_seen,boot_process_attempts,bo
 volatile unsigned boot_ui_trace_phase,boot_ui_trace_index;
 static unsigned sampled,calls,scenario;
 void boot_process_snapshot(void){++sampled;}
+unsigned myron_settings_rows(unsigned r,char rows[][120],unsigned max){
+ assert(r<2 && rows && max==40);return 0;
+}
 unsigned boot_ui_trace_role_rows(unsigned r,char rows[][120],unsigned max,unsigned detail){
  assert(r<4 && max==40 && detail==2);++calls;if(scenario)return 0;
  for(unsigned i=0;i<40;++i){memset(rows[i],'x',119);rows[i][119]=0;}return 40;

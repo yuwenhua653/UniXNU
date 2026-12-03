@@ -1,0 +1,143 @@
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -2050,11 +2050,23 @@
+ 
+ #if defined(MYRON_EARLY_PROGRESS)
+ 	/* Keep both desktop service terminations before crash reporting or teardown. */
+-	static unsigned desktop_claimed[2];
+-	unsigned slot = 2;
++	static unsigned desktop_claimed[3];
++	unsigned slot = 3;
+ 	if (strcmp(p->p_name, "SpringBoard") == 0) slot = 0;
+ 	else if (strcmp(p->p_name, "backboardd") == 0) slot = 1;
+-	if (slot < 2 && !__atomic_exchange_n(&desktop_claimed[slot], 1, __ATOMIC_RELAXED)) {
++	else if (strcmp(p->p_name, "PosterBoard") == 0 && rv != 0) {
++		os_reason_t why = p->p_exit_reason;
++		/* XNU may deliver an original crash signal as SIGKILL with the
++		 * real signal in osr_code. Match its crash classification. */
++		bool crashed = WIFEXITED(rv) || (WIFSIGNALED(rv) &&
++		    _proc_is_crashing_signal(WTERMSIG(rv)));
++		if (why && _proc_is_fatal_reason(why)) {
++			crashed |= why->osr_namespace != OS_REASON_SIGNAL ||
++			    _proc_is_crashing_signal((int)why->osr_code);
++		}
++		if (crashed) slot = 2;
++	}
++	if (slot < 3 && !__atomic_exchange_n(&desktop_claimed[slot], 1, __ATOMIC_RELAXED)) {
+ 		struct boot_progress_exit_trace trace = {0};
+ 		unsigned exception = 0, desc_len = 0;
+ 		uint64_t code = 0, subcode = 0;
+--- a/osfmk/kern/boot_progress.h
++++ b/osfmk/kern/boot_progress.h
+@@ -60,5 +60,6 @@
+ unsigned myron_poster_attrs_pending(unsigned);
+ void myron_poster_attrs_record(const char *, unsigned, unsigned, unsigned, unsigned, unsigned);
++void myron_poster_io_record(const char *, const char *, unsigned, unsigned, unsigned, unsigned, unsigned);
+ void myron_desktop_exit(unsigned, int, int, unsigned, uint64_t, unsigned, uint64_t, uint64_t, const char *, unsigned, const struct boot_progress_exit_trace *);
+ uint32_t boot_progress_current_cache_slide(void);
+ void boot_progress_user_pac(const struct boot_progress_user_pac_state *);
+--- a/bsd/vfs/kpi_vfs.c
++++ b/bsd/vfs/kpi_vfs.c
+@@ -3563,6 +3563,62 @@
+  *		be returned by HFS from hfs_lookup, not including additional
+  *		error code which may be propagated from underlying routines.
+  */
++#if defined(MYRON_EARLY_PROGRESS)
++#include <kern/boot_progress.h>
++/* Observe the filesystem's own result without disturbing authorization or namei.
++ * Only the PosterBoard store and stock wallpaper clients qualify. No path is logged. */
++static __attribute__((noinline)) void
++myron_observe_poster_io(vfs_context_t ctx, vnode_t vp, struct componentname *cnp,
++    unsigned operation, struct vnode_attr *vap, int result)
++{
++	if (!vp || !ctx || result == EKEEPLOOKING) return;
++	proc_t p = vfs_context_proc(ctx);
++	if (!p) return;
++	bool store = strcmp(p->p_name, "PosterBoard") == 0;
++	if (!store && strcmp(p->p_name, "SpringBoard") && strcmp(p->p_name, "backboardd") &&
++	    !strstr(p->p_name, "Poster") && strncmp(p->p_name, "Wallpaper", 9)) return;
++	mount_t mp = vnode_mount(vp);
++	if (!mp) return;
++	struct vfsstatfs *stats = vfs_statfs(mp);
++	bool data = !strcmp(stats->f_mntonname, "/private/var");
++	if (data ? !store : strcmp(stats->f_mntonname, "/") != 0) return;
++	if (strcmp(stats->f_fstypename, "apfs")) return;
++	unsigned requested = vap && VATTR_IS_ACTIVE(vap, va_dataprotect_class);
++	if (operation == 4 && (!data || !requested)) return;
++	if (cnp && (!(cnp->cn_flags & ISLASTCN) || cnp->cn_namelen <= 0 ||
++	    cnp->cn_namelen > 80 || !cnp->cn_nameptr)) return;
++	const char *cached = NULL;
++	const char *name;
++	size_t size;
++	if (cnp) {
++		name = cnp->cn_nameptr;
++		size = (size_t)cnp->cn_namelen;
++	} else {
++		cached = vnode_getname(vp);
++		if (!cached) return;
++		name = cached;
++		size = strnlen(cached, 81);
++	}
++	bool candidate = size > 0 && size <= 80;
++	if (!data) candidate = candidate && ((size == 9 && !memcmp(name, "main.caml", 9)) ||
++	    (size > 5 && !memcmp(name + size - 5, ".HEIC", 5)));
++	char leaf[81];
++	if (candidate) { memcpy(leaf, name, size); leaf[size] = 0; }
++	if (cached) vnode_putname(cached);
++	if (!candidate) return;
++	char path[384];
++	int length = sizeof(path);
++	if (vn_getpath(vp, path, &length)) return;
++	if (!cnp) {
++		char *last = strrchr(path, '/');
++		if (!last || strcmp(last + 1, leaf)) return;
++		*last = 0;
++	}
++	myron_poster_io_record(path, leaf, data, operation, (unsigned)result,
++	    requested, requested ? vap->va_dataprotect_class : 0);
++}
++#endif
++
+ errno_t
+ VNOP_LOOKUP(vnode_t dvp, vnode_t *vpp, struct componentname *cnp, vfs_context_t ctx)
+ {
+@@ -3633,6 +3689,9 @@
+ 	}
+ 
+ 	_err = (*dvp->v_op[vnop_compound_open_desc.vdesc_offset])(&a);
++#if defined(MYRON_EARLY_PROGRESS)
++	myron_observe_poster_io(ctx, dvp, cnp, want_create ? 2 : 1, vap, _err);
++#endif
+ 	if (want_create) {
+ 		if (_err == 0 && *vpp) {
+ 			DTRACE_FSINFO(compound_open, vnode_t, *vpp);
+@@ -3697,6 +3756,9 @@
+ 	a.a_context = ctx;
+ 
+ 	_err = (*dvp->v_op[vnop_create_desc.vdesc_offset])(&a);
++#if defined(MYRON_EARLY_PROGRESS)
++	myron_observe_poster_io(ctx, dvp, cnp, 3, vap, _err);
++#endif
+ 	if (_err == 0 && *vpp) {
+ 		DTRACE_FSINFO(create, vnode_t, *vpp);
+ 	}
+@@ -3805,6 +3867,9 @@
+ 	a.a_context = ctx;
+ 
+ 	_err = (*vp->v_op[vnop_open_desc.vdesc_offset])(&a);
++#if defined(MYRON_EARLY_PROGRESS)
++	myron_observe_poster_io(ctx, vp, NULL, 0, NULL, _err);
++#endif
+ 	DTRACE_FSINFO(open, vnode_t, vp);
+ 
+ 	return _err;
+@@ -3931,6 +3996,9 @@
+ 	a.a_context = ctx;
+ 
+ 	_err = (*vp->v_op[vnop_setattr_desc.vdesc_offset])(&a);
++#if defined(MYRON_EARLY_PROGRESS)
++	myron_observe_poster_io(ctx, vp, NULL, 4, vap, _err);
++#endif
+ 	DTRACE_FSINFO(setattr, vnode_t, vp);
+ 
+ #if CONFIG_APPLEDOUBLE

@@ -51,7 +51,7 @@ struct vfsstatfs { const char *f_fstypename, *f_mntonname; };
 typedef struct vfsstatfs *mount_t;
 struct vnode { int kind; const char *name, *path; mount_t mount; };
 typedef struct vnode *vnode_t;
-struct proc { const char *p_name; };
+struct proc { char p_name[33]; };
 typedef struct proc *vfs_context_t;
 typedef struct proc *proc_t;
 struct componentname { const char *cn_nameptr; int cn_namelen,cn_flags; };
@@ -71,7 +71,18 @@ static int vn_getpath(vnode_t vp, char *path, int *len) {
  strcpy(path, vp->path); *len=(int)strlen(path)+1; return 0;
 }
 #include "query.h"
+/* XNU's freestanding string.h exposes strnstr and omits unbounded strstr. */
+static const char *kernel_strnstr(const char *s,const char *needle,size_t cap) {
+ size_t n=strnlen(s,cap), k=strlen(needle);
+ if (k>n) return NULL;
+ for (size_t i=0;i<=n-k;++i) if (!memcmp(s+i,needle,k)) return s+i;
+ return NULL;
+}
+#define strnstr(s,needle,n) kernel_strnstr((s),(needle),(n))
+#define strstr(...) XNU_KERNEL_HAS_NO_STRSTR
 #include "open.h"
+#undef strstr
+#undef strnstr
 #define BASE "/private/var/mobile/Containers/Data/Application/01234567-89ab-cdef-0123-456789abcdef/Library/Application Support/PRBPosterExtensionDataStore/"
 int main(void) {
  char out[2048] = {0};
@@ -94,7 +105,7 @@ int main(void) {
  unsigned both = ATTR_CMN_DATA_PROTECT_FLAGS | ATTR_CMN_USERACCESS;
  myron_poster_attr_observe(NULL,&dir,both,both,4,7,0);
  myron_poster_attr_observe(&proc,&dir,both,both,4,7,0);
- proc.p_name="PosterBoard"; dir.kind=VREG;
+ strcpy(proc.p_name,"PosterBoard"); dir.kind=VREG;
  myron_poster_attr_observe(&proc,&dir,both,both,4,7,0);
  dir.kind=VDIR; mount.f_mntonname="/private/preboot";
  myron_poster_attr_observe(&proc,&dir,both,both,4,7,0);
@@ -137,15 +148,16 @@ int main(void) {
  assert(myron_poster_waiting_read());
  --test_vid;myron_observe_poster_io(&proc,&dir,NULL,5,1,0,0);
  assert(!myron_poster_waiting_read());
- proc.p_name="Preferences";
+ strcpy(proc.p_name,"Preferences");
  myron_observe_poster_io(&proc,&dir,&database,2,1,3,13);
  assert(poster_io[PosterStoreDb][2].failed==2);
- proc.p_name="PosterBoard";database.cn_flags=0;
+ strcpy(proc.p_name,"PosterBoard");database.cn_flags=0;
  myron_observe_poster_io(&proc,&dir,&database,2,1,3,13);
  assert(poster_io[PosterStoreDb][2].failed==2);
  mount.f_mntonname="/";
  #define STOCK "/Library/Wallpaper/Collections/Common.wallpaperCollection/Wallpapers/7565.wallpaper/"
  struct vnode image={VREG,"Blue Light.HEIC",STOCK "7565.iOS_17_Floating-414w-896h@2x~iphone.ca/assets/Blue Light.HEIC",&mount};
+ strcpy(proc.p_name,"DemoProviderPosterExtension");
  myron_observe_poster_io(&proc,&image,NULL,0,0,0,0);
  assert(poster_io[PosterFloatingHeic][0].ok==1);
  image.path="/private/var/mobile/Media/DCIM/Blue Light.HEIC";

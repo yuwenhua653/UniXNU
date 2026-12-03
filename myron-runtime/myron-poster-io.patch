@@ -56,7 +56,7 @@
 +	if (!p) return;
 +	bool store = strcmp(p->p_name, "PosterBoard") == 0;
 +	if (!store && strcmp(p->p_name, "SpringBoard") && strcmp(p->p_name, "backboardd") &&
-+	    !strstr(p->p_name, "Poster") && strncmp(p->p_name, "Wallpaper", 9)) return;
++	    !strnstr(p->p_name, "Poster", sizeof(p->p_name)) && strncmp(p->p_name, "Wallpaper", 9)) return;
 +	mount_t mp = vnode_mount(vp);
 +	if (!mp) return;
 +	struct vfsstatfs *stats = vfs_statfs(mp);

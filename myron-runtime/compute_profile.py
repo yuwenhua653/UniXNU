@@ -12,6 +12,14 @@ PROFILE_SNAPSHOT = '583596faff991558e745ceee8f5f58fd6b1137c860ac6c8f0539043cc4f6
 PUBLISHER_FILES = ('MemoryWindow.h', 'BootMemory.c', 'MyronBootManagerLib.c')
 
 
+def stage_menu_firmware(device):
+    """Apply the phone's dispatch and framebuffer changes to a freshly staged builder."""
+    subprocess.run(['patch', '-s', '--batch', '-F', '0', '-p1', '-i', str(HERE / 'myron-menu-build.patch')],
+                   cwd=device, check=True)
+    for name in ('myron-menu-dispatch.patch', 'myron-menu-gop.patch'):
+        shutil.copyfile(HERE / name, device / name)
+
+
 def apply(root):
     device = root / 'device/myron27'
     path = device / 'fixtures/firmware-source.json'
@@ -47,6 +55,7 @@ def apply(root):
                    cwd=root, check=True)
     subprocess.run(['patch', '-s', '-F', '0', '-p1', '-i', str(HERE / 'myron-firmware-logo.patch')],
                    cwd=root, check=True)
+    stage_menu_firmware(device)
     # The userland pass reconstructs sources in the same native build directory.
     shutil.copyfile(HERE / 'myron_cpu_menu.py', device / 'myron_cpu_menu.py')
     kernel_patches = device / 'patches/xnu'

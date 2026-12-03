@@ -56,6 +56,13 @@ need(sha(raw[bp.FD_OFFSET:bp.FAT_OFFSET])==r['fd_sha256'] and sha(raw[bp.FAT_OFF
 env=dict(os.environ,CLANG_BIN=str(a.clang_bin)+'/',PATH=str(a.clang_bin)+os.pathsep+os.environ['PATH'])
 subprocess.run([sys.executable,str(repo/'myron27-build.py'),'--source-only'],env=env,check=True)
 device=Path(os.environ['RUNNER_TEMP'])/'myron-iphone27/device/myron27';sys.path.insert(0,str(device))
+# Reuse the qualified #213 kernel/FAT. The historical checkout still supplies
+# all payload and board sources; apply the same menu delta as a fresh producer.
+if a.source_repo is not None and commit == '682d1f2bb9d4b176a0fe5f40dec947536b036796':
+    sys.path.insert(0, str(Path(__file__).resolve().parent/'myron-runtime'))
+    from compute_profile import stage_menu_firmware
+    sys.path.pop(0)
+    stage_menu_firmware(device)
 from prepare_firmware_source import prepare
 from prepare_loader import prepare as loader
 up=a.work/'upstream'
@@ -207,6 +214,17 @@ run('tests/check_root_handoff.py','--edk2',a.work/'mu/Mu_Basecore','--upstream',
 run('build_firmware.py','--mu',a.work/'mu','--upstream',up,'--staged',a.work/'loader-source','--clang-bin',a.clang_bin,'--payload',payload,'--out',a.work/'firmware')
 run('tests/verify_firmware.py','--build',a.work/'firmware','--mu',a.work/'mu','--staged',a.work/'loader-source','--qemu-test',a.work/'capsule-test','--out',a.work/'firmware/firmware-verification.json')
 fv=bp.read_json(a.work/'firmware/firmware-verification.json');fw=bp.read_json(a.work/'firmware/firmware-build.json');host=bp.read_json(a.work/'root-handoff/report.json')
+menu_stages = fw.get('menu_dispatch_stages', [])
+if a.source_repo is None or (device/'myron-menu-dispatch.patch').is_file():
+    need(menu_stages == ['M1 Entry selected','M2 Device tree','M3 Reading initrd','M4 DarwinBoot'],
+         'Compiled firmware lacks myron menu dispatch stages')
+    menu_src = a.work/'firmware/package/UniXNUPkg/Library/UniXNULib/Menu.c'
+    gop_src = a.work/'firmware/board-package/myronPkg/Drivers/MyronFdtGopDxe/MyronFdtGopDxe.c'
+    need(sha(menu_src.read_bytes()) == fw['package_changes']['UniXNUPkg/Library/UniXNULib/Menu.c'] and
+         sha(gop_src.read_bytes()) == fw['board_source_hashes']['Drivers/MyronFdtGopDxe/MyronFdtGopDxe.c'],
+         'Boot menu regression inputs differ from compiled firmware sources')
+    subprocess.run([sys.executable, str(Path(__file__).resolve().parent/'tests/test_myron_menu_dispatch.py'),
+                    str(menu_src), str(gop_src)], check=True)
 need(fv['result']==fw['result']==host['result']=='passed','Incomplete qualification')
 need(fv['full_fd_unpacked'] and fv['actual_compile_commands_checked']>=400 and fv['efi_capsule_matches_qemu_executed_bytes'],'Incomplete FD verification')
 need(fw['payload']==proof and host['kernel_sha256']==sha(kernel) and host['fat_sha256']==sha(fat),'Build/qualification payload mismatch')
@@ -237,7 +255,7 @@ report=dict(result='passed',kind='continuous-xnu-source-boot',producer=producer,
     chosen_display_mode=gop_mode,home_button_type=int.from_bytes(buttons['home-button-type'],'little') if 'home-button-type' in buttons else None,
     display_definitions=display_definitions,display_arguments=sorted(DISPLAY_ARGUMENTS),display_runtime_qualified=False,
     required_symbols=sorted(required),buffer_trace_definitions=buffer_definitions,exit_trace_definitions=exit_trace_definitions,lockdown_state_definitions=lockdown_state_definitions,kernel_sha256=sha(kernel),firmware_verification=fv,root_handoff=host,
-    cpu_control_menu=cpu_menu,dual_cpu_trace_menu=dual_trace,dual_cpu_irq_fix=smp_irq,scanout_handoff_definitions=scanout_handoff,
+    menu_dispatch_stages=menu_stages,cpu_control_menu=cpu_menu,dual_cpu_trace_menu=dual_trace,dual_cpu_irq_fix=smp_irq,scanout_handoff_definitions=scanout_handoff,
     boot_sha256=sha(image),elapsed_seconds=round(time.monotonic()-start,1),root_install_reusable=True,phone_tested=False,desktop_reached=False)
 save(a.output/'continuous-report.json',report)
 m=copy.deepcopy(m);m['files']['root-startup.img']=dict(bytes=len(image),sha256=sha(image))

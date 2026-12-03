@@ -111,6 +111,11 @@ if dual_trace:
     guide=guide.replace('若一直停在苹果标志，直接进入已有 recovery 采集启动日志。',
         '若第一项停在苹果标志，先进入 recovery 运行 READ-IOS27-LOG.cmd，保留这一份压缩包。'
         '之后可单独选第三项作对照，并标明每份日志对应的菜单项。')
+    if r.get('menu_dispatch_stages'):
+        guide = guide.replace('若第一项停在苹果标志，先进入 recovery 运行 READ-IOS27-LOG.cmd，保留这一份压缩包。',
+            '选中第一项后，菜单下方会依次显示 M1（已选中）、M2（设备树）、M3（读取 initrd）、M4（调用 DarwinBoot）。'
+            '若停住，请先拍下整个画面，保留末行的阶段或 EFI 错误，再进 recovery 运行 READ-IOS27-LOG.cmd。'
+            '日志文件名表示读取时间，若启动编号和轮次与上次相同，则仍是上一次的记录。')
 elif r.get('cpu_control_menu', text_trace):
     menu_note = '菜单倒数 5 秒后自动用 4 GiB 双核启动。'
     if not text_trace:

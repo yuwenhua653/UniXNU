@@ -1,0 +1,24 @@
+--- a/Drivers/MyronFdtGopDxe/MyronFdtGopDxe.c
++++ b/Drivers/MyronFdtGopDxe/MyronFdtGopDxe.c
+@@ -43,10 +43,20 @@
+   EFI_STATUS Status;
+   EFI_TPL Tpl;
+   if (This == NULL || Op >= EfiGraphicsOutputBltOperationMax) return EFI_INVALID_PARAMETER;
++  // A successful display write can clean just its destination span. Validate
++  // before subtracting or multiplying coordinates, including zero-size blits.
++  if (Op != EfiBltVideoToBltBuffer &&
++      (W == 0 || H == 0 || Dx >= mInfo.HorizontalResolution || Dy >= mInfo.VerticalResolution ||
++       W > mInfo.HorizontalResolution - Dx || H > mInfo.VerticalResolution - Dy)) {
++    return EFI_INVALID_PARAMETER;
++  }
+   Tpl = gBS->RaiseTPL (TPL_NOTIFY);
+   Status = FrameBufferBlt (mConfig, Buffer, Op, Sx, Sy, Dx, Dy, W, H, Delta);
+   if (!EFI_ERROR (Status) && Op != EfiBltVideoToBltBuffer) {
+-    WriteBackInvalidateDataCacheRange ((VOID *)(UINTN)mMode.FrameBufferBase, mMode.FrameBufferSize);
++    UINTN Stride = (UINTN)mInfo.PixelsPerScanLine * sizeof (UINT32);
++    UINTN Start = Dy * Stride + Dx * sizeof (UINT32);
++    UINTN Bytes = (H - 1) * Stride + W * sizeof (UINT32);
++    WriteBackInvalidateDataCacheRange ((VOID *)((UINTN)mMode.FrameBufferBase + Start), Bytes);
+   }
+   gBS->RestoreTPL (Tpl);
+   return Status;

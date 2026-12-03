@@ -1,0 +1,34 @@
+--- a/build_firmware.py
++++ b/build_firmware.py
+@@ -89,6 +89,10 @@
+ text = replace_once(text, '  UniXNUUiDrawFrame (Ui, Config);',
+                     '  if (RemainingMs == 0) return Config->DefaultIndex;\n  UniXNUUiDrawFrame (Ui, Config);')
+ menu.write_text(text)
++device = Path(__file__).resolve().parent
++for target, patch in ((package, 'myron-menu-dispatch.patch'), (board, 'myron-menu-gop.patch')):
++    subprocess.run(['patch', '-s', '--batch', '-F', '0', '-p1', '-i', str(device/patch)],
++                   cwd=target, check=True)
+ base = a.mu / 'Mu_Basecore/BaseTools'
+ conf = a.out / 'Conf'; conf.mkdir()
+ for n in ('target', 'tools_def', 'build_rule'):
+@@ -115,6 +119,9 @@
+ efi = build / 'AARCH64/DarwinBoot.efi'
+ assert fd.stat().st_size == 0x300000
+ menu_bytes = (build / 'AARCH64/UniXNU.efi').read_bytes()
++menu_stages = ('M1 Entry selected', 'M2 Device tree', 'M3 Reading initrd', 'M4 DarwinBoot')
++for stage_name in menu_stages:
++    assert stage_name.encode('utf-16le') in menu_bytes
+ assert b'default = "tools"' in menu_bytes
+ assert 'VOL+: tap = next; hold 1s then release = select'.encode('utf-16le') in menu_bytes
+ if payload:
+@@ -126,7 +133,9 @@
+               payload=payload,
+               payload_contract=(board / 'Library/PlatformPeiLib/KernelPayloadExpected.h').read_text(),
+               board_source_hashes={str(f.relative_to(board)): sha(f) for f in sorted(board.rglob('*')) if f.is_file()},
+-              package_changes={str(f.relative_to(package)): sha(f) for f in (menu, config)},
++              menu_dispatch_stages=list(menu_stages),
++              package_changes={str(f.relative_to(package)): sha(f) for f in
++                               (menu, config, menu.with_name('Main.c'), menu.with_name('Boot.c'), menu.with_name('Internal.h'))},
+               phone_boot_image_created=False, phone_tested=False)
+ (a.out / 'firmware-build.json').write_text(json.dumps(report, indent=2) + '\n')
+ print(json.dumps({k: report[k] for k in ('result', 'fd_sha256', 'fd_bytes', 'phone_tested')}, indent=2))

@@ -311,15 +311,22 @@ int main(){
     for(unsigned i=0;i<3;i++)display.kickSwapQueue();
     assert(tries==3 && display.handoffPending && !display.copies && sent==4);
     now=timer.deadline;display.vsyncTick();
-    assert(tries==4 && display.handoffPending && !display.copies);
+    assert(tries==4 && display.handoffPending && !display.copies && timer.deadline==now+16);
     writerBusy=false;now=timer.deadline;display.vsyncTick();
     assert(display.copies==1 && releases==1 && !display.handoffPending && !consolePending && !cancels);
     now=timer.deadline;display.vsyncTick();assert(display.copies==1 && tries==5 && sent==4);
-    writerBusy=true;display.kickSwapQueue();display.validHead=false;
+    writerBusy=true;display.kickSwapQueue();
+    assert(timer.deadline==now+16);
+    const auto firstRetry=timer.deadline;
+    now+=3;display.kickSwapQueue();assert(timer.deadline==firstRetry);
+    display.validHead=false;
     now=timer.deadline;display.vsyncTick();
     assert(!display.handoffPending && cancels==1 && display.copies==1);
+    assert(timer.deadline==now+250);
+    timer.err=1;display.validHead=true;display.kickSwapQueue();
+    assert(!display.vsyncArmed && !display.handoffPending && fallback==1);
     display.vsyncTimer=nullptr;display.vsyncTick();assert(sent==4 && !display.vsyncArmed);
-    assert(!display.prepareScanout() && fallback==1 && !display.handoffPending);
+    assert(!display.prepareScanout() && fallback==2 && !display.handoffPending);
 }
 '''.replace('METHODS',methods)
     cpp=output/'refresh.cpp';exe=output/'refresh'

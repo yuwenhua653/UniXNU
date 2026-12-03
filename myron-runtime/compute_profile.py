@@ -55,6 +55,8 @@ def apply(root):
                    cwd=root, check=True)
     subprocess.run(['patch', '-s', '-F', '0', '-p1', '-i', str(HERE / 'myron-firmware-logo.patch')],
                    cwd=root, check=True)
+    subprocess.run(['patch', '-s', '-F', '0', '-p1', '-i', str(HERE / 'myron-logo-handoff.patch')],
+                   cwd=root, check=True)
     stage_menu_firmware(device)
     # The userland pass reconstructs sources in the same native build directory.
     shutil.copyfile(HERE / 'myron_cpu_menu.py', device / 'myron_cpu_menu.py')

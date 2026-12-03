@@ -116,6 +116,12 @@ if dual_trace:
             '选中第一项后，菜单下方会依次显示 M1（已选中）、M2（设备树）、M3（读取 initrd）、M4（调用 DarwinBoot）。'
             '若停住，请先拍下整个画面，保留末行的阶段或 EFI 错误，再进 recovery 运行 READ-IOS27-LOG.cmd。'
             '日志文件名表示读取时间，若启动编号和轮次与上次相同，则仍是上一次的记录。')
+    if r.get('graphical_stage_caption'):
+        guide = guide.replace('若停住，请先拍下整个画面，保留末行的阶段或 EFI 错误，再进 recovery 运行 READ-IOS27-LOG.cmd。',
+            '苹果标志上方的 XNU: 一行显示内核最近到达的阶段，系统接管显示后该行消失。'
+            '若停在苹果标志，记下最后一行；若只有标志，也请标明。')
+        code = code.replace('If the Apple logo persists, collect the existing recovery log before booting iOS again.',
+            'If the Apple logo persists, note the XNU stage above it, or report a logo with no stage text.')
 elif r.get('cpu_control_menu', text_trace):
     menu_note = '菜单倒数 5 秒后自动用 4 GiB 双核启动。'
     if not text_trace:

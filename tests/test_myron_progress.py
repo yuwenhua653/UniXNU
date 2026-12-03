@@ -115,16 +115,28 @@ static int test_dual_graphical_boot(void) {
  display.stride=W*4;display.scale=2;display.bound=1;
  draw_graphical_boot_logo();
  assert(!memcmp(fb,saved,bytes));
- busy=1;assert(!myron_boot_progress_prepare_scanout() && busy && !release_calls);
- busy=0;irq_busy=1;assert(!myron_boot_progress_prepare_scanout() && !busy && irq_busy && !release_calls);
- irq_busy=0;release_result=-1;
- assert(!myron_boot_progress_prepare_scanout() && scanout_state==1 && !busy && !irq_busy);
- release_result=0;assert(myron_boot_progress_prepare_scanout() && scanout_state==2);
- assert(myron_boot_progress_prepare_scanout() && release_calls==2 && !busy && !irq_busy);
- draw_graphical_boot_logo();boot_progress_stage("first compositor frame");
+ // A single line can identify a kernel stage even if UFS never publishes.
+ boot_progress_stage("CPU1: scheduler startup completed");
+ assert(strstr(display.previous[1],"XNU: CPU1: scheduler startup completed"));
+ const size_t row_start=28*W*4, row_bytes=28*W*4;
+ assert(!memcmp(fb,saved,row_start) && memcmp((char *)fb+row_start,(char *)saved+row_start,row_bytes));
+ assert(!memcmp((char *)fb+row_start+row_bytes,(char *)saved+row_start+row_bytes,bytes-row_start-row_bytes));
+ memcpy(saved,fb,bytes);
+ // Only the actual status writer can delay handoff. Other busy capture paths
+ // must remain owned by their original callers across failure and retry.
+ busy=irq_busy=logo_writer=1;
+ assert(!myron_boot_progress_prepare_scanout() && scanout_state==1 && !release_calls);
+ logo_writer=0;release_result=-1;
+ assert(!myron_boot_progress_prepare_scanout() && scanout_state==1 && release_calls==1);
+ assert(busy && irq_busy && !logo_writer);
+ release_result=0;
+ assert(myron_boot_progress_prepare_scanout() && scanout_state==2 && release_calls==2);
+ assert(myron_boot_progress_prepare_scanout() && release_calls==2 && busy && irq_busy);
+ busy=irq_busy=0;
+ draw_graphical_boot_logo();draw_logo_stage();boot_progress_stage("first compositor frame");
  assert(!memcmp(fb,saved,bytes));
  free(saved);free(fb);
- puts("PASS dual graphical entry preserves firmware scanout with trace-mode release and retry");return 0;
+ puts("PASS dual graphical entry, visible stage, first frame with busy log and IRQ producers, and retry");return 0;
 }
 static int test_graphical_boot(void) {
  enum { W=1200, H=2608, STRIDE=1216 };

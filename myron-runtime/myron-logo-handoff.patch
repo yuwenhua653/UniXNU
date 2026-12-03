@@ -1,0 +1,155 @@
+--- a/device/myron27/package/BootProgressDisplay.h
++++ b/device/myron27/package/BootProgressDisplay.h
+@@ -22,9 +22,9 @@
+ // Draw one text row on a background colour. Only the character cells that differ from the row's previous text are
+ // stored, so a scrolling log or a changing counter costs the changed cells, not the whole 120-column row; a colour change
+ // repaints the row.
+-static void bp_line_bg(struct bp_display *d, unsigned row, const char *text, uint32_t color, uint32_t background) {
++static void bp_text_row(struct bp_display *d, unsigned row, const char *text, uint32_t color, uint32_t background) {
+   if (__atomic_load_n(&d->yield_requested,__ATOMIC_ACQUIRE)) return;
+-  if (d->graphical || !d->bound || row >= 48 || (row+1)*14*d->scale >= d->height) return;
++  if (!d->bound || row >= 48 || (row+1)*14*d->scale >= d->height) return;
+   unsigned cols = d->width / (6*d->scale);
+   if (cols >= BP_COLS) cols = BP_COLS-1;
+   // Cache is only an output optimization. All framebuffer stores are bounded
+@@ -56,6 +56,9 @@
+     }
+   }
+ }
++static void bp_line_bg(struct bp_display *d, unsigned row, const char *text, uint32_t color, uint32_t background) {
++  if (!d->graphical) bp_text_row(d, row, text, color, background);
++}
+ static void bp_line(struct bp_display *d, unsigned row, const char *text, uint32_t color) {
+   bp_line_bg(d, row, text, color, 0);
+ }
+--- a/device/myron27/package/MyronBootProgress.c
++++ b/device/myron27/package/MyronBootProgress.c
+@@ -37,7 +37,7 @@
+ // consuming text here rather than falling back to another framebuffer writer.
+ static unsigned scanout_state;
+ static unsigned logo_writer;
+-static unsigned preserve_loader_logo;
++static unsigned preserve_loader_logo, logo_stage_updates;
+ volatile uint64_t myron_scanout_prepare_calls, myron_scanout_cancel_calls;
+ volatile int myron_scanout_release_status;
+ static uint64_t scanout_writer_waits, scanout_release_calls;
+@@ -491,8 +491,8 @@
+  PE_parse_boot_argn("myron-boot-trace",&trace,sizeof trace);
+  display.graphical=(opt==3 && trace!=1);
+  // DarwinBoot has already drawn and flushed the logo before entering XNU.
+- // On the dual-core graphical entry leave that surface intact on every
+- // console bind, including binds racing the display driver's first swap.
++ // Keep its center intact on the graphical dual-core entry. Only the status
++ // row above the firmware logo is updated before scanout changes ownership.
+  unsigned cpus=0;
+  preserve_loader_logo=display.graphical &&
+      PE_parse_boot_argn("cpus",&cpus,sizeof cpus) && cpus==2;
+@@ -510,14 +510,13 @@
+  (void)__atomic_compare_exchange_n(&scanout_state,&expected,1,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
+  if(expected==2)return 1;
+  if(expected==3)return 0;
+- // Only the single-core graphical path redraws the logo. For the passive
+- // dual-core logo use the same bounded release protocol as the trace entry.
+- unsigned redraw_logo=display.graphical && !preserve_loader_logo;
+- unsigned *writer=redraw_logo ? &logo_writer : &busy;
++ // Graphical output has one pixel writer. Console capture and IRQ accounting
++ // may continue concurrently and cannot prevent the first compositor frame.
++ unsigned *writer=display.graphical ? &logo_writer : &busy;
+  if(__atomic_exchange_n(writer,1,__ATOMIC_ACQUIRE)) {
+   __atomic_fetch_add(&scanout_writer_waits,1,__ATOMIC_RELAXED);return 0;
+  }
+- if(!redraw_logo && __atomic_exchange_n(&irq_busy,1,__ATOMIC_ACQUIRE)) {
++ if(!display.graphical && __atomic_exchange_n(&irq_busy,1,__ATOMIC_ACQUIRE)) {
+   __atomic_store_n(writer,0,__ATOMIC_RELEASE);return 0;
+  }
+  expected=1;
+@@ -532,7 +531,7 @@
+  } else {
+   ready=(expected==2);
+  }
+- if(!redraw_logo)__atomic_store_n(&irq_busy,0,__ATOMIC_RELEASE);
++ if(!display.graphical)__atomic_store_n(&irq_busy,0,__ATOMIC_RELEASE);
+  __atomic_store_n(writer,0,__ATOMIC_RELEASE);
+  return ready;
+ }
+@@ -542,6 +541,20 @@
+  // or late cancellation resume text writes over userspace frames.
+  if(__atomic_compare_exchange_n(&scanout_state,&expected,0,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))
+   __atomic_fetch_add(&myron_scanout_cancel_calls,1,__ATOMIC_RELAXED);
++}
++// Both callers hold busy while updating the display geometry or stage history.
++static void draw_logo_stage(void) {
++ if(!preserve_loader_logo || !display.bound || !myron_boot_progress_state.history_count ||
++    __atomic_load_n(&scanout_state,__ATOMIC_ACQUIRE))return;
++ if(__atomic_exchange_n(&logo_writer,1,__ATOMIC_ACQUIRE))return;
++ if(!__atomic_load_n(&scanout_state,__ATOMIC_ACQUIRE)) {
++  unsigned last=(myron_boot_progress_state.history_count-1)%BP_HISTORY;
++  char line[BP_COLS]="XNU: ";unsigned at=5;
++  append_text(line,&at,myron_boot_progress_state.history[last].text);
++  bp_text_row(&display,1,line,0xffaaaaaa,0);
++  __atomic_fetch_add(&logo_stage_updates,1,__ATOMIC_RELAXED);
++ }
++ __atomic_store_n(&logo_writer,0,__ATOMIC_RELEASE);
+ }
+ static void draw_graphical_boot_logo(void) {
+  if(preserve_loader_logo)return;
+@@ -564,8 +577,8 @@
+   display.frame=base;display.width=w;display.height=h;display.stride=stride;display.scale=2;
+   memset(display.previous,0,sizeof display.previous);memset(display.colors,0,sizeof display.colors);
+   display.bound=1;
+-  if (display.graphical)
+-   draw_graphical_boot_logo();
++  if (preserve_loader_logo) draw_logo_stage();
++  else if (display.graphical) draw_graphical_boot_logo();
+   else { bp_clear(&display); draw(); }
+   ++myron_console_bind_count;
+  }
+@@ -573,7 +586,9 @@
+ }
+ void boot_progress_stage(const char *text) {
+  if(!enabled || __atomic_exchange_n(&busy,1,__ATOMIC_ACQUIRE))return;
+- bp_stage(&myron_boot_progress_state,text,seconds());draw();
++ bp_stage(&myron_boot_progress_state,text,seconds());
++ if(preserve_loader_logo)draw_logo_stage();
++ else draw();
+  __atomic_store_n(&busy,0,__ATOMIC_RELEASE);
+ }
+ // Route buffered console output before the native graphics-console mute gate.
+--- a/device/myron27/package/MyronLogSnapshot.h
++++ b/device/myron27/package/MyronLogSnapshot.h
+@@ -67,6 +67,7 @@
+  log_number(out,cap,&at,"scanout_state=",__atomic_load_n(&scanout_state,__ATOMIC_ACQUIRE));
+  log_number(out,cap,&at,"scanout_graphical=",display.graphical);
+  log_number(out,cap,&at,"scanout_firmware_logo=",preserve_loader_logo);
++ log_number(out,cap,&at,"scanout_logo_stages=",__atomic_load_n(&logo_stage_updates,__ATOMIC_RELAXED));
+  log_number(out,cap,&at,"scanout_prepare_calls=",__atomic_load_n(&myron_scanout_prepare_calls,__ATOMIC_RELAXED));
+  log_number(out,cap,&at,"scanout_writer_waits=",__atomic_load_n(&scanout_writer_waits,__ATOMIC_RELAXED));
+  log_number(out,cap,&at,"scanout_cancel_calls=",__atomic_load_n(&myron_scanout_cancel_calls,__ATOMIC_RELAXED));
+--- a/device/myron27/display/NativeLegacyDisplay.cpp
++++ b/device/myron27/display/NativeLegacyDisplay.cpp
+@@ -278,8 +278,23 @@
+     bool vsyncArmed=false;
+     bool handoffPending=false;
+     bool prepareScanout() {
+-        const bool ready=vsyncArmed ? native_legacy_try_scanout() : native_legacy_prepare_scanout();
+-        handoffPending=!ready && vsyncArmed;
++        if(!vsyncArmed) {
++            handoffPending=false;
++            return native_legacy_prepare_scanout();
++        }
++        const bool ready=native_legacy_try_scanout();
++        if(!ready && !handoffPending && !vsyncNext) {
++            // Only a validated pending frame may shorten the 250 ms idle poll.
++            // Repeated kicks must not keep postponing the same deadline.
++            const uint64_t next=mach_absolute_time()+vsyncInterval;
++            if(vsyncTimer->wakeAtTime(next)!=kIOReturnSuccess) {
++                vsyncArmed=false;
++                handoffPending=false;
++                return native_legacy_prepare_scanout();
++            }
++            vsyncNext=next;
++        }
++        handoffPending=!ready;
+         return ready;
+     }
+     // Direct scanout state, used on the work loop only. DPU 9.2 inside the MDP block (0xae01000): VIG 0 and 1 at 0x4000 and 0x6000 (source

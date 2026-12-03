@@ -94,9 +94,12 @@ product=embedded_adt.get('/device-tree/product',{})
 if not historical or 'product' in board_adt:
     phone_strings={'product-name':'iPhone 11','product-description':'iPhone 11',
                   'artwork-device-idiom':'phone','compatible-device-fallback':'iPhone11,8'}
-    phone_words={'artwork-scale-factor':3,'artwork-device-subtype':2556,'thin-bezel':1}
+    phone_words={'artwork-scale-factor':2,'artwork-device-subtype':1792,'thin-bezel':1}
     if historical:
         phone_strings=board_adt['product']['string']
+        phone_words=board_adt['product']['u32']
+    elif a.source_repo is not None:
+        # A resumed artifact must match its original producer's board.
         phone_words=board_adt['product']['u32']
     for key,value in phone_strings.items():
         need(product.get(key)==value.encode()+bytes(1),'Embedded /product/'+key+' differs from reviewed myron UI profile')
@@ -160,6 +163,10 @@ if dual_trace:
     need(b'[myron home] bottom_starts=' in kernel and bytes.fromhex('8505093009e909ea0940') in kernel,
          'Home swipe recorder or Consumer Menu descriptor missing from the compiled digitizer')
 scanout_handoff = {}
+graphical_stage_caption = (repo/'myron-runtime/myron-logo-handoff.patch').is_file()
+if graphical_stage_caption:
+    need(dual_trace and b'scanout_logo_stages=\0' in kernel,
+         'Native kernel lacks the graphical boot stage recorder')
 if cpu_menu:
     if not historical:
         scanout_handoff = require_scanout_handoff(definitions)
@@ -255,7 +262,7 @@ report=dict(result='passed',kind='continuous-xnu-source-boot',producer=producer,
     chosen_display_mode=gop_mode,home_button_type=int.from_bytes(buttons['home-button-type'],'little') if 'home-button-type' in buttons else None,
     display_definitions=display_definitions,display_arguments=sorted(DISPLAY_ARGUMENTS),display_runtime_qualified=False,
     required_symbols=sorted(required),buffer_trace_definitions=buffer_definitions,exit_trace_definitions=exit_trace_definitions,lockdown_state_definitions=lockdown_state_definitions,kernel_sha256=sha(kernel),firmware_verification=fv,root_handoff=host,
-    menu_dispatch_stages=menu_stages,cpu_control_menu=cpu_menu,dual_cpu_trace_menu=dual_trace,dual_cpu_irq_fix=smp_irq,scanout_handoff_definitions=scanout_handoff,
+    menu_dispatch_stages=menu_stages,graphical_stage_caption=graphical_stage_caption,cpu_control_menu=cpu_menu,dual_cpu_trace_menu=dual_trace,dual_cpu_irq_fix=smp_irq,scanout_handoff_definitions=scanout_handoff,
     boot_sha256=sha(image),elapsed_seconds=round(time.monotonic()-start,1),root_install_reusable=True,phone_tested=False,desktop_reached=False)
 save(a.output/'continuous-report.json',report)
 m=copy.deepcopy(m);m['files']['root-startup.img']=dict(bytes=len(image),sha256=sha(image))

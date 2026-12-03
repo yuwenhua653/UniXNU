@@ -165,11 +165,10 @@ if dual_trace:
 scanout_handoff = {}
 graphical_stage_caption = (repo/'myron-runtime/myron-logo-handoff.patch').is_file()
 if graphical_stage_caption:
-    need(dual_trace and b'scanout_logo_stages=\0' in kernel,
-         'Native kernel lacks the graphical boot stage recorder')
+    need(dual_trace and cpu_menu, 'Graphical boot stages require the qualified dual-core menu')
 if cpu_menu:
     if not historical:
-        scanout_handoff = require_scanout_handoff(definitions)
+        scanout_handoff = require_scanout_handoff(definitions, stage_caption=graphical_stage_caption)
     from myron_cpu_menu import verify_cpu_menu
     verify_cpu_menu(menu)
 else:

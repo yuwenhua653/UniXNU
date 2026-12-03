@@ -8,7 +8,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from myron_continuous_contract import kernel_definitions, require_buffer_trace, BUFFER_TRACE_SYMBOLS, BUFFER_TRACE_MARKER, require_exit_trace, EXIT_TRACE_SYMBOLS, EXIT_TRACE_MARKER
 from myron_continuous_contract import require_lockdown_state, LOCKDOWN_STATE_SYMBOLS, REBOOT_TRACE_MARKER, CONSOLE_ROUTE_MARKER, SHUTDOWN_LOG_MARKER, SHUTDOWN_LOG_REASON_MARKERS, SHUTDOWN_LOG_SYMBOLS
 from myron_continuous_contract import require_cpu_display, DISPLAY_SYMBOLS
-from myron_continuous_contract import require_scanout_handoff, SCANOUT_HANDOFF_SYMBOLS
+from myron_continuous_contract import require_scanout_handoff, SCANOUT_HANDOFF_SYMBOLS, GRAPHICAL_STAGE_SYMBOLS
 from myron_continuous_contract import SHUTDOWN_LOG_LEGACY_SYMBOLS, SHUTDOWN_LOG_CAPTURE_SYMBOLS
 BUFFER_TEST_SYMBOLS = BUFFER_TRACE_SYMBOLS | SHUTDOWN_LOG_LEGACY_SYMBOLS
 class ContractTests(unittest.TestCase):
@@ -140,6 +140,19 @@ class ContractTests(unittest.TestCase):
         definitions['_scanout_release_calls'] = definitions['_scanout_writer_waits']
         with self.assertRaisesRegex(ValueError, 'distinct'):
             require_scanout_handoff(definitions)
+    def test_inlined_graphical_caption_needs_native_writer_and_state(self):
+        baseline = kernel_definitions(self.buffer_sample(symbols=SCANOUT_HANDOFF_SYMBOLS))
+        with self.assertRaisesRegex(ValueError, 'logo_stage'):
+            require_scanout_handoff(baseline, stage_caption=True)
+        names = SCANOUT_HANDOFF_SYMBOLS | GRAPHICAL_STAGE_SYMBOLS
+        raw = self.buffer_sample(symbols=names, marker=False)
+        self.assertNotIn(b'scanout_logo_stages=', raw)
+        self.assertEqual(set(require_scanout_handoff(kernel_definitions(raw), stage_caption=True)), names)
+        for name in GRAPHICAL_STAGE_SYMBOLS:
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                require_scanout_handoff(kernel_definitions(self.buffer_sample(symbols=names, missing=name,
+                    text=b'scanout_logo_stages=\0')), stage_caption=True)
+
 if __name__=='__main__':unittest.main()
 
 

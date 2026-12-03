@@ -51,14 +51,16 @@ SCANOUT_HANDOFF_SYMBOLS = frozenset({
     '_myron_boot_progress_prepare_scanout', '_myron_boot_log_snapshot',
     '_native_legacy_try_scanout',
 })
+GRAPHICAL_STAGE_SYMBOLS = frozenset({'_draw_logo_stage', '_logo_stage_updates', '_boot_progress_stage'})
 
 
-def require_scanout_handoff(definitions):
+def require_scanout_handoff(definitions, *, stage_caption=False):
     """The optimized log formatter can emit the field labels as instructions."""
-    missing = sorted(name for name in SCANOUT_HANDOFF_SYMBOLS if not definitions.get(name))
+    required = SCANOUT_HANDOFF_SYMBOLS | GRAPHICAL_STAGE_SYMBOLS if stage_caption else SCANOUT_HANDOFF_SYMBOLS
+    missing = sorted(name for name in required if not definitions.get(name))
     if missing:
         raise ValueError(f'Final kernel is missing graphical scanout handoff definitions: {missing}')
-    addresses = {name: definitions[name] for name in sorted(SCANOUT_HANDOFF_SYMBOLS)}
+    addresses = {name: definitions[name] for name in sorted(required)}
     if len(set(addresses.values())) != len(addresses):
         raise ValueError('Graphical scanout counters, writer state and hooks must be distinct')
     return addresses

@@ -380,9 +380,11 @@ def write_posterboard_queries(cache, path):
 
 
 def main():
+ import plistlib
  p=argparse.ArgumentParser(description=__doc__)
  for key in ('device','upstream','work','output','archive-tool'):p.add_argument('--'+key,type=Path,required=True)
  p.add_argument('--apfs-growth',action='store_true')
+ p.add_argument('--wallpaper-assets', action='store_true', help='Inspect the selected OS wallpaper and its asset references')
  a=p.parse_args();work=a.work.resolve();out=a.output.resolve()
  if sys.platform!='darwin' or os.geteuid()!=0:raise ValueError('Requires read-only macOS image inspection')
  if work.exists() or out.exists():raise ValueError('Require fresh directories')
@@ -397,6 +399,34 @@ def main():
  require(subprocess.check_output(['git','-C',str(a.upstream),'rev-parse','HEAD'],text=True).strip()==extract.UPSTREAM,'Wrong helper revision')
  require(shutil.disk_usage(work).free>11*1024**3,'Insufficient temporary space')
  config=tomllib.loads((a.device/'upstream-overlay/profiles/os/ios-27.0.1-24A446-iphone12-1/profile.toml').read_text())
+ if a.wallpaper_assets:
+  from wallpaper_catalog import verify_default_wallpaper
+  source = Ipsw(SimpleNamespace(board=config,out_root=work),config['ipsw']['url'])
+  try:
+   prepare_userland.validate_manifest(source)
+   member, size = prepare_userland.MEMBERS['OS']
+   require(shutil.disk_usage(work).free >= size*2 + 2*1024**3, 'Insufficient OS workspace')
+   encrypted = source.extract('OS')
+   require(encrypted.stat().st_size == size, 'Truncated OS image')
+  finally:
+   source.zip.close();source.stream.close()
+  dest = work/'os';dest.mkdir()
+  decoded = subprocess.run([str(a.archive_tool),'fw','aea',str(encrypted),'--output',str(dest)],capture_output=True)
+  require(decoded.returncode == 0, 'OS decode failed')
+  image = volume.regular(dest/Path(member).with_suffix('').name)
+  with volume.attached(image,work/'mount',True) as mounted:
+   os_root = mounted['path']
+   version = plistlib.loads((os_root/'System/Library/CoreServices/SystemVersion.plist').read_bytes())
+   require(version.get('ProductBuildVersion') == volume.BUILD and version.get('ProductVersion') == volume.VERSION,
+           'Wrong mounted OS build')
+   board = tomllib.loads((a.device/'board.toml').read_text())
+   fallback = board['adt']['product']['string']['compatible-device-fallback']
+   details = verify_default_wallpaper(os_root,fallback,inspect_layers=True)
+   bundle = plistlib.loads((os_root/'Applications/PosterBoard.app/Info.plist').read_bytes())
+   details.update(os_build=volume.BUILD, poster_bundle=bundle['CFBundleIdentifier'])
+   (out/'myron-wallpaper-assets.json').write_text(json.dumps(details,indent=2)+'\n')
+  print('PASS default OS wallpaper resource index')
+  return
  source=Ipsw(SimpleNamespace(board=config,out_root=work),config['ipsw']['url'])
  try:
   prepare_userland.validate_manifest(source)

@@ -41,6 +41,18 @@ class DonorWallpaperTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'pro/7600'):
             verify_default_wallpaper(self.root, 'iPhone15,2')
 
+    def test_asset_report_distinguishes_selected_files_from_unused_images(self):
+        images = self.background.parent / 'assets'
+        images.mkdir()
+        (images/'item.heic').touch()
+        (images/'spare.png').touch()
+        self.background.write_text('<caml><source src="/assets/item.heic"/><source src="other.png"/></caml>')
+        actual = verify_default_wallpaper(self.root, 'iPhone11,8', inspect_layers=True)
+        report = actual['layers']['backgroundAnimationFileName']
+        self.assertEqual(report['file_types']['.png'], 1)
+        self.assertEqual(report['references']['main.caml'],
+                         {'xml': True, 'local': ['assets/item.heic'], 'other': ['other.png']})
+
     def test_missing_layer(self):
         self.floating.unlink()
         with self.assertRaisesRegex(ValueError, 'floatingAnimationFileNameKey'):

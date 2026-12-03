@@ -9,7 +9,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   index:
-    if: github.event.head_commit.message == 'Index original myron system libraries' || github.event.head_commit.message == 'Build myron iOS27 GPU userspace' || github.event.head_commit.message == 'Build myron device-bound iOS 27 package'
+    if: github.event.head_commit.message == 'Index original myron system libraries' || github.event.head_commit.message == 'Build myron iOS27 GPU userspace' || github.event.head_commit.message == 'Build myron device-bound iOS 27 package' || github.event.head_commit.message == 'Inspect original myron wallpaper assets'
     runs-on: macos-26
     timeout-minutes: 30
     steps:
@@ -32,12 +32,16 @@ jobs:
           git -C "$RUNNER_TEMP/index-upstream" fetch -q --depth 1 https://github.com/UniXNU/UniXNU.git 04573c510c5fd4892ca6948739389141cc9e05f5
           git -C "$RUNNER_TEMP/index-upstream" checkout -q --detach FETCH_HEAD
           brew install blacktop/tap/ipsw
-      - name: Export static library index without rebuilding XNU
+      - name: Inspect original system resources without rebuilding XNU
+        env:
+          WALLPAPER_REVIEW: ${{ github.event.head_commit.message == 'Inspect original myron wallpaper assets' }}
         run: |
           set -euo pipefail
           index_python="$(python3 -c 'import sys; print(sys.executable)')"
           index_ipsw="$(python3 -c 'import pathlib, shutil; print(pathlib.Path(shutil.which("ipsw")).resolve())')"
-          sudo -n "$index_python" myron27-library-index.py --device "$RUNNER_TEMP/myron-iphone27/device/myron27" --upstream "$RUNNER_TEMP/index-upstream" --work "$RUNNER_TEMP/index-private" --output "$RUNNER_TEMP/index-public" --archive-tool "$index_ipsw"
+          index_mode=()
+          if [[ "$WALLPAPER_REVIEW" == "true" ]]; then index_mode+=(--wallpaper-assets); fi
+          sudo -n "$index_python" myron27-library-index.py --device "$RUNNER_TEMP/myron-iphone27/device/myron27" --upstream "$RUNNER_TEMP/index-upstream" --work "$RUNNER_TEMP/index-private" --output "$RUNNER_TEMP/index-public" --archive-tool "$index_ipsw" ${index_mode[@]+"${index_mode[@]}"}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: myron-original-library-index

@@ -345,6 +345,88 @@ def write_async_options(cache, image, starts, names, path):
  path.with_name('hosted-context-options.json').write_text(json.dumps(dict(events=events,possible_writers={hex(k):v for k,v in uses.items()}),indent=2)+'\n')
  path.write_text(json.dumps(dict(uuid=image['uuid'],possible_keys=sorted(set(direct.values())),indirect_slots={hex(a):v for a,v in slots.items()},functions=result),indent=2)+'\n')
 
+def write_poster_volume_probe(volume, work, out):
+ """Exercise the production Data seed format using a fresh empty disk image."""
+ import sqlite3
+ from contextlib import closing
+ fixture=work/'poster-volume'
+ fixture.mkdir(mode=0o700)
+ exe=fixture/'read-attributes'
+ subprocess.run(['xcrun','clang','-Wall','-Wextra','-Werror','-std=c11',
+                 str(ROOT/'tests/myron_poster_volume.c'),'-o',str(exe)],check=True)
+ disk=fixture/'fresh.dmg'
+ volume.run('hdiutil','create','-size','96m','-layout','NONE','-fs','APFS',
+            '-volname','MyronData','-type','UDIF',disk)
+ def attrs(root,action):
+  return json.loads(subprocess.check_output([str(exe),action],cwd=root))
+ database=Path('59/PBFPosterExtensionDataStoreSQLiteDatabase.sqlite3')
+ rows={}
+ with volume.attached(disk,fixture/'write',False) as mount:
+  root=mount['path']; identity=mount['uuid']
+  for leaf in ('59','59/Extensions','59/GalleryCache'):
+   (root/leaf).mkdir()
+  ids=[(root/p).stat().st_ino for p in ('59','59/Extensions','59/GalleryCache')]
+  rows['before']=attrs(root,'get')
+  rows['immediate']=attrs(root,'set-and-get')
+  # Only a synthetic one-row database. No original schema or user records.
+  with closing(sqlite3.connect(root/database)) as db:
+   mode=db.execute('PRAGMA journal_mode=WAL').fetchone()[0]
+   if mode!='wal': raise ValueError('Fixture did not enable WAL')
+   db.execute('CREATE TABLE probe (value INTEGER)')
+   db.execute('INSERT INTO probe VALUES (59)')
+   db.commit()
+   if not (root/Path(str(database)+'-wal')).is_file(): raise ValueError('Missing fixture WAL')
+ with volume.attached(disk,fixture/'read',True) as mount:
+  root=mount['path']
+  if mount['uuid']!=identity or ids!=[(root/p).stat().st_ino for p in ('59','59/Extensions','59/GalleryCache')]:
+   raise ValueError('Fixture volume or directories changed across remount')
+  rows['remounted_readonly']=attrs(root,'get')
+  with closing(sqlite3.connect((root/database).as_uri()+'?mode=ro&immutable=1',uri=True)) as db:
+   if db.execute('PRAGMA quick_check').fetchall()!=[('ok',)] or db.execute('SELECT value FROM probe').fetchall()!=[(59,)]:
+    raise ValueError('Synthetic SQLite transaction failed to persist')
+ result=dict(host=os.uname().machine,system=os.uname().release,host_fixture=True,
+             phone_accessed=False,sqlite_wal_transaction_persisted=True,directories=rows)
+ (out/'poster-seed-class.json').write_text(json.dumps(result,indent=2)+'\n')
+
+
+def poster_protection_name(cache, decoder, start, end):
+ """Resolve the stock getter only if its return is a known, constant protection name."""
+ import struct
+ from capstone.arm64 import ARM64_OP_IMM, ARM64_OP_MEM, ARM64_REG_X0
+ if not 0<end-start<=64: return None
+ def pointer(address):
+  slot=cache.pointer_chain(address,0)
+  return int(slot['unsigned_runtime_target'],16) if slot.get('chain_member') else None
+ values={}
+ try:
+  for ins in decoder.disasm(cache.read(start,end-start,executable=True)[0], start):
+   ops=ins.operands
+   if ins.mnemonic in ('adr','adrp'):
+    values[ops[0].reg]=ops[1].imm
+   elif ins.mnemonic=='add' and len(ops)==3 and ops[2].type==ARM64_OP_IMM:
+    values[ops[0].reg]=values[ops[1].reg]+ops[2].imm
+   elif ins.mnemonic=='ldr' and len(ops)==2 and ops[1].type==ARM64_OP_MEM and not ops[1].mem.index:
+    values[ops[0].reg]=pointer(values[ops[1].mem.base]+ops[1].mem.disp)
+    if values[ops[0].reg] is None: return None
+   elif ins.mnemonic=='ret' and ins.address+ins.size==end:
+    obj=values[ARM64_REG_X0]
+    size=struct.unpack('<Q',cache.read(obj+24,8)[0])[0]
+    if not 1<=size<=96: return None
+    chars=pointer(obj+16)
+    if chars is None: return None
+    s=cache.read(chars,size+1)[0]
+    known=('Complete','CompleteUnlessOpen','CompleteUntilFirstUserAuthentication','None')
+    for prefix in ('NSFileProtection','NSURLFileProtection'):
+     for mode in known:
+      name=prefix+mode
+      if s==name.encode()+b'\0': return name
+    return None
+   elif ins.mnemonic!='nop': return None
+ except (KeyError, ValueError, RuntimeError):
+  return None
+ return None
+
+
 def write_posterboard_queries(cache, path, *, store_only=False):
  """Bounded static attribution for the repeated 24A446 wallpaper trap."""
  from bisect import bisect_right
@@ -368,6 +450,8 @@ def write_posterboard_queries(cache, path, *, store_only=False):
    '-[NSURL(PBFUtilities) pbf_setFileProtection:error:]',
    '-[NSURL(PBFUtilities) pbf_fileProtectionType]',
    '-[PBFPosterExtensionDataStoreMigrator validateDataStoreIntegrity:]',
+   '__PBFDetermineDataStoreViabilityForVersionWithinBaseURL',
+   '-[NSURL(PBFAdditions) pbf_recursivelyValidateContentsAreReachableAndConformToResourceValues:URLsNotConformingToAttributes:error:]',
    '-[PBFPosterExtensionDataStoreMigrator isDataStoreUpToDateForCurrentVersion]',
    '-[PBFPosterExtensionDataStoreMigrator _mostUpToDateValidDataStoreToMigrateFrom]',
    '-[PBFPosterExtensionDataStoreMigrator migrateDataStoreToCurrentVersion:]',
@@ -383,7 +467,10 @@ def write_posterboard_queries(cache, path, *, store_only=False):
     for offset,value in setup_method_flow(cache,image,decoder,names,lo,min(end,lo+2048),string_limit=384):
      if ' -> ' not in value and not value.startswith('call 0x'):
       refs.append([hex(lo-start+int(offset,16)),value])
-   rows.append(dict(method=method,offset=hex(start-base),size=end-start,references=refs))
+   row=dict(method=method,offset=hex(start-base),size=end-start,references=refs)
+   if method=='+[PBFPosterModelStoreCoordinator expectedFileProtection]':
+    row['resolved_protection_name']=poster_protection_name(cache,decoder,start,end)
+   rows.append(row)
   path.write_text(json.dumps(dict(uuid=expected,methods=rows,runtime_observation=False),indent=2)+'\n')
   return
  for offset in (0x266858,0x6be84,0x6a4b0):
@@ -477,6 +564,7 @@ def main():
   with symbolicate.CacheSet(mounted['path']/'System/Library/Caches/com.apple.dyld') as cache:
    if a.poster_store:
     write_posterboard_queries(cache,out/'poster-store.json',store_only=True)
+    write_poster_volume_probe(volume,work,out)
     print('PASS original PosterBoard store and migration API metadata',flush=True)
     return
    if a.apfs_growth:

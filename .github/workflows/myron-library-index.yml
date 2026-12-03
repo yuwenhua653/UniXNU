@@ -10,7 +10,7 @@ concurrency:
 jobs:
   index:
     if: github.event.head_commit.message == 'Index original myron system libraries' || github.event.head_commit.message == 'Build myron iOS27 GPU userspace' || github.event.head_commit.message == 'Build myron device-bound iOS 27 package' || github.event.head_commit.message == 'Inspect original myron wallpaper assets'
-    runs-on: macos-26
+    runs-on: ${{ github.event.head_commit.message == 'Inspect original myron wallpaper assets' && 'macos-26-intel' || 'macos-26' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -27,6 +27,7 @@ jobs:
           python3 myron27-fault-extract.py --self-test
           python3 -m unittest discover -s tests -p test_myron_library_index.py -v
           python3 -m unittest discover -s tests -p test_myron_posterboard_context.py -v
+          python3 -m unittest discover -s tests -p test_myron_wallpaper_catalog.py -v
           python3 -m unittest discover -s tests -p test_myron_fault_symbolicate.py -v
           git init -q "$RUNNER_TEMP/index-upstream"
           git -C "$RUNNER_TEMP/index-upstream" fetch -q --depth 1 https://github.com/UniXNU/UniXNU.git 04573c510c5fd4892ca6948739389141cc9e05f5

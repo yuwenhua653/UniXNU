@@ -20,8 +20,8 @@ def main():
         additions = "\n".join(line[1:] for line in io_patch.splitlines() if line.startswith("+"))
         io_helper = additions[additions.index("static __attribute__((noinline)) void"):]
         (root / "open.h").write_text(io_helper[:io_helper.index("\n#endif")] + "\n")
-        for call in ("want_create ? 2 : 1, vap, _err", "3, vap, _err",
-                     "0, NULL, _err", "4, vap, _err"):
+        for call in ("want_create ? 2 : 1, active", "3, active",
+                     "0, 0, 0, _err", "4, 1, protection, _err", "5, returned, returned"):
             assert io_patch.count(call) == 1
         source = root / "observer.c"
         source.write_text(r'''#define _POSIX_C_SOURCE 200809L
@@ -40,6 +40,9 @@ static void log_number(char *s, size_t cap, size_t *n, const char *k, uint64_t v
 }
 #include <stdbool.h>
 #include "MyronPosterAttributes.h"
+#ifndef snprintf
+#define snprintf(buf,n,...) (snprintf)(buf,n,__VA_ARGS__)
+#endif
 #include "MyronPosterIO.h"
 #define ATTR_CMN_DATA_PROTECT_FLAGS (1u << 20)
 #define ATTR_CMN_USERACCESS (1u << 21)
@@ -55,6 +58,8 @@ struct componentname { const char *cn_nameptr; int cn_namelen,cn_flags; };
 struct vnode_attr { unsigned active,va_dataprotect_class; };
 #define VATTR_IS_ACTIVE(v,field) ((v)->active)
 enum { EKEEPLOOKING=5001, ISLASTCN=1 };
+static unsigned test_vid=7;
+static unsigned vnode_vid(vnode_t vp){assert(vp);return test_vid;}
 static int vnode_vtype(vnode_t vp) { return vp->kind; }
 static struct proc *vfs_context_proc(vfs_context_t ctx) { return ctx; }
 static mount_t vnode_mount(vnode_t vp) { return vp->mount; }
@@ -114,33 +119,42 @@ int main(void) {
  assert(strstr(out,"[PosterBoard directory GalleryCache protection]\nstore_version=60\ngetattr_errno=0\nattribute_returned=1\nprotection_class=3\n"));
  assert(!strstr(out,"01234567") && !strstr(out,"protection_class=4"));
  struct componentname database={"test.sqlite",11,ISLASTCN};
- struct vnode_attr protection={1,3};
- myron_observe_poster_io(&proc,&dir,&database,2,&protection,EKEEPLOOKING);
+ myron_observe_poster_io(&proc,&dir,&database,2,1,3,EKEEPLOOKING);
  assert(!poster_io[PosterStoreDb][2].failed);
- myron_observe_poster_io(&proc,&dir,&database,2,&protection,13);
- myron_observe_poster_io(&proc,&dir,&database,2,&protection,0);
- myron_observe_poster_io(&proc,&dir,&database,2,&protection,2);
- myron_observe_poster_io(&proc,&dir,NULL,4,&protection,1);
+ myron_observe_poster_io(&proc,&dir,&database,2,1,3,13);
+ myron_observe_poster_io(&proc,&dir,&database,2,1,3,0);
+ myron_observe_poster_io(&proc,&dir,&database,2,1,3,2);
+ myron_observe_poster_io(&proc,&dir,NULL,4,1,3,1);
  struct vnode db={VREG,"test.sqlite",BASE "59/test.sqlite",&mount};
- myron_observe_poster_io(&proc,&db,NULL,0,NULL,0);
+ myron_observe_poster_io(&proc,&db,NULL,0,0,0,0);
  assert(poster_io[PosterStoreDb][0].ok==1 && poster_io[PosterStoreDir][4].first_errno==1);
+ assert(!myron_poster_waiting_read());
+ myron_observe_poster_io(&proc,&dir,NULL,4,1,4,0);
+ assert(myron_poster_waiting_read());
+ struct vnode other=dir;
+ myron_observe_poster_io(&proc,&other,NULL,5,1,4,0);
+ ++test_vid;myron_observe_poster_io(&proc,&dir,NULL,5,1,4,0);
+ assert(myron_poster_waiting_read());
+ --test_vid;myron_observe_poster_io(&proc,&dir,NULL,5,1,0,0);
+ assert(!myron_poster_waiting_read());
  proc.p_name="Preferences";
- myron_observe_poster_io(&proc,&dir,&database,2,&protection,13);
+ myron_observe_poster_io(&proc,&dir,&database,2,1,3,13);
  assert(poster_io[PosterStoreDb][2].failed==2);
  proc.p_name="PosterBoard";database.cn_flags=0;
- myron_observe_poster_io(&proc,&dir,&database,2,&protection,13);
+ myron_observe_poster_io(&proc,&dir,&database,2,1,3,13);
  assert(poster_io[PosterStoreDb][2].failed==2);
  mount.f_mntonname="/";
  #define STOCK "/Library/Wallpaper/Collections/Common.wallpaperCollection/Wallpapers/7565.wallpaper/"
  struct vnode image={VREG,"Blue Light.HEIC",STOCK "7565.iOS_17_Floating-414w-896h@2x~iphone.ca/assets/Blue Light.HEIC",&mount};
- myron_observe_poster_io(&proc,&image,NULL,0,NULL,0);
+ myron_observe_poster_io(&proc,&image,NULL,0,0,0,0);
  assert(poster_io[PosterFloatingHeic][0].ok==1);
  image.path="/private/var/mobile/Media/DCIM/Blue Light.HEIC";
- myron_observe_poster_io(&proc,&image,NULL,0,NULL,0);
+ myron_observe_poster_io(&proc,&image,NULL,0,0,0,0);
  assert(poster_io[PosterFloatingHeic][0].ok==1);
  assert(poster_art_kind(STOCK "7565.iOS_17_Background-414w-896h@2x~iphone.ca","main.caml")==PosterBackgroundCaml);
  n=0;myron_log_poster_io(out,sizeof(out),&n);
  assert(strstr(out,"kind=store_db op=compound_create ok=1 failures=2 errno=13 class_requested=1 class=3"));
+ assert(strstr(out,"poster_class directory=version version=59 set_class=4 set_errno=0 get_errno=0 returned=1 read_class=0"));
  assert(!strstr(out,"test.sqlite") && !strstr(out,"Blue Light") && !strstr(out,"01234567"));
  return 0;
 }

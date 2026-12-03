@@ -1,13 +1,50 @@
 // SPDX-License-Identifier: MIT
 // Called after the filesystem has made its decision. Keep only counts, class
 // and a first native errno. Names, pictures and database contents never enter the log.
+#ifndef snprintf
 extern int snprintf(char *, size_t, const char *, ...);
+#endif
 enum { PosterStoreDb, PosterStoreSidecar, PosterStoreOther, PosterStoreDir,
        PosterBackgroundCaml, PosterFloatingCaml, PosterBackgroundHeic, PosterFloatingHeic, PosterIOKinds };
-enum { PosterIOOps = 5 };
+enum { PosterIOOps = 6 };
 static struct {
     unsigned ok, failed, first_errno, class_seen, first_error_class, class_on_error;
 } poster_io[PosterIOKinds][PosterIOOps];
+static struct {
+    unsigned state, version, generation, read_error, returned, read_class;
+    uintptr_t vnode_token;
+} poster_roundtrip[PosterRoles];
+static unsigned poster_waiting;
+
+unsigned myron_poster_waiting_read(void) {
+    return __atomic_load_n(&poster_waiting,__ATOMIC_ACQUIRE);
+}
+
+static void poster_pair_attribute(unsigned role,unsigned version,unsigned op,unsigned error,
+                                  unsigned flag,unsigned value,uintptr_t token,unsigned generation) {
+    unsigned expected=0, bit=1u<<role;
+    if (op==4 && !error && flag && value==4 &&
+        __atomic_compare_exchange_n(&poster_roundtrip[role].state,&expected,1,0,
+                                    __ATOMIC_RELAXED,__ATOMIC_RELAXED)) {
+        poster_roundtrip[role].version=version;
+        poster_roundtrip[role].vnode_token=token;
+        poster_roundtrip[role].generation=generation;
+        __atomic_fetch_or(&poster_waiting,bit,__ATOMIC_RELEASE);
+        __atomic_store_n(&poster_roundtrip[role].state,2,__ATOMIC_RELEASE);
+        return;
+    }
+    expected=2;
+    if (op!=5 || __atomic_load_n(&poster_roundtrip[role].state,__ATOMIC_ACQUIRE)!=2 ||
+        poster_roundtrip[role].vnode_token!=token || poster_roundtrip[role].generation!=generation ||
+        poster_roundtrip[role].version!=version ||
+        !__atomic_compare_exchange_n(&poster_roundtrip[role].state,&expected,3,0,
+                                     __ATOMIC_ACQUIRE,__ATOMIC_RELAXED)) return;
+    poster_roundtrip[role].read_error=error;
+    poster_roundtrip[role].returned=!error && flag;
+    poster_roundtrip[role].read_class=value;
+    __atomic_store_n(&poster_roundtrip[role].state,4,__ATOMIC_RELEASE);
+    __atomic_fetch_and(&poster_waiting,~bit,__ATOMIC_RELEASE);
+}
 static int poster_ends(const char *s,const char *suffix) {
     size_t n=strlen(s), k=strlen(suffix);
     return n>=k && !strcmp(s+n-k,suffix);
@@ -33,17 +70,22 @@ static int poster_art_kind(const char *parent,const char *leaf) {
 }
 
 void myron_poster_io_record(const char *parent,const char *leaf,unsigned data,unsigned op,
-                            unsigned error,unsigned requested,unsigned value) {
+                            unsigned error,unsigned requested,unsigned value,uintptr_t token,
+                            unsigned generation) {
     if (op>=PosterIOOps || !*leaf || strchr(leaf,'/')) return;
     int kind;
     unsigned version=0;
     if (data) {
         int role=poster_role(parent,&version);
-        if (op==4 && (role<0 || role==0)) {
-            // A setattr on the version directory has the datastore as parent.
+        if (op>=4 && (role<0 || role==0)) {
+            // An attribute query on the version directory has the datastore as parent.
             char whole[320];
             int n=snprintf(whole,sizeof(whole),"%s/%s",parent,leaf);
-            if (n>0 && (size_t)n<sizeof(whole) && poster_role(whole,&version)>=0) kind=PosterStoreDir;
+            int directory=(n>0 && (size_t)n<sizeof(whole))?poster_role(whole,&version):-1;
+            if (directory>=0) {
+                kind=PosterStoreDir;
+                poster_pair_attribute((unsigned)directory,version,op,error,requested,value,token,generation);
+            }
             else if (role<0) return;
             else kind=PosterStoreOther;
         } else {
@@ -78,7 +120,22 @@ void myron_poster_io_record(const char *parent,const char *leaf,unsigned data,un
 static void myron_log_poster_io(char *out,size_t cap,size_t *at) {
     static const char *const kinds[]={"store_db","store_sidecar","store_other","store_directory",
                                      "background_caml","floating_caml","background_heic","floating_heic"};
-    static const char *const ops[]={"open","compound_open","compound_create","create","set_protection"};
+    static const char *const ops[]={"open","compound_open","compound_create","create","set_protection","get_protection"};
+    static const char *const dirs[]={"version","Extensions","GalleryCache"};
+    for (unsigned r=0;r<PosterRoles;++r) {
+        unsigned state=__atomic_load_n(&poster_roundtrip[r].state,__ATOMIC_ACQUIRE);
+        if (state<2) continue;
+        char line[170];
+        if (state==4) {
+            snprintf(line,sizeof(line),"poster_class directory=%s version=%u set_class=4 set_errno=0 get_errno=%u returned=%u read_class=%u\n",
+                     dirs[r],poster_roundtrip[r].version,poster_roundtrip[r].read_error,
+                     poster_roundtrip[r].returned,poster_roundtrip[r].read_class);
+        } else {
+            snprintf(line,sizeof(line),"poster_class directory=%s version=%u set_class=4 set_errno=0 read_pending=1\n",
+                     dirs[r],poster_roundtrip[r].version);
+        }
+        log_text(out,cap,at,line);
+    }
     for (unsigned k=0;k<PosterIOKinds;++k) for (unsigned op=0;op<PosterIOOps;++op) {
         unsigned ok=__atomic_load_n(&poster_io[k][op].ok,__ATOMIC_RELAXED);
         unsigned failed=__atomic_load_n(&poster_io[k][op].failed,__ATOMIC_RELAXED);

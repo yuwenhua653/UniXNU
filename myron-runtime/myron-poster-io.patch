@@ -29,16 +29,17 @@
  		uint64_t code = 0, subcode = 0;
 --- a/osfmk/kern/boot_progress.h
 +++ b/osfmk/kern/boot_progress.h
-@@ -60,5 +60,6 @@
+@@ -60,5 +60,7 @@
  unsigned myron_poster_attrs_pending(unsigned);
  void myron_poster_attrs_record(const char *, unsigned, unsigned, unsigned, unsigned, unsigned);
-+void myron_poster_io_record(const char *, const char *, unsigned, unsigned, unsigned, unsigned, unsigned);
++unsigned myron_poster_waiting_read(void);
++void myron_poster_io_record(const char *, const char *, unsigned, unsigned, unsigned, unsigned, unsigned, uintptr_t, unsigned);
  void myron_desktop_exit(unsigned, int, int, unsigned, uint64_t, unsigned, uint64_t, uint64_t, const char *, unsigned, const struct boot_progress_exit_trace *);
  uint32_t boot_progress_current_cache_slide(void);
  void boot_progress_user_pac(const struct boot_progress_user_pac_state *);
 --- a/bsd/vfs/kpi_vfs.c
 +++ b/bsd/vfs/kpi_vfs.c
-@@ -3563,6 +3563,62 @@
+@@ -3563,6 +3563,61 @@
   *		be returned by HFS from hfs_lookup, not including additional
   *		error code which may be propagated from underlying routines.
   */
@@ -48,7 +49,7 @@
 + * Only the PosterBoard store and stock wallpaper clients qualify. No path is logged. */
 +static __attribute__((noinline)) void
 +myron_observe_poster_io(vfs_context_t ctx, vnode_t vp, struct componentname *cnp,
-+    unsigned operation, struct vnode_attr *vap, int result)
++    unsigned operation, unsigned requested, unsigned value, int result)
 +{
 +	if (!vp || !ctx || result == EKEEPLOOKING) return;
 +	proc_t p = vfs_context_proc(ctx);
@@ -62,8 +63,7 @@
 +	bool data = !strcmp(stats->f_mntonname, "/private/var");
 +	if (data ? !store : strcmp(stats->f_mntonname, "/") != 0) return;
 +	if (strcmp(stats->f_fstypename, "apfs")) return;
-+	unsigned requested = vap && VATTR_IS_ACTIVE(vap, va_dataprotect_class);
-+	if (operation == 4 && (!data || !requested)) return;
++	if (operation >= 4 && !data) return;
 +	if (cnp && (!(cnp->cn_flags & ISLASTCN) || cnp->cn_namelen <= 0 ||
 +	    cnp->cn_namelen > 80 || !cnp->cn_nameptr)) return;
 +	const char *cached = NULL;
@@ -94,49 +94,74 @@
 +		*last = 0;
 +	}
 +	myron_poster_io_record(path, leaf, data, operation, (unsigned)result,
-+	    requested, requested ? vap->va_dataprotect_class : 0);
++	    requested, value, (uintptr_t)vp, vnode_vid(vp));
 +}
 +#endif
 +
  errno_t
  VNOP_LOOKUP(vnode_t dvp, vnode_t *vpp, struct componentname *cnp, vfs_context_t ctx)
  {
-@@ -3633,6 +3689,9 @@
+@@ -3633,6 +3688,12 @@
  	}
  
  	_err = (*dvp->v_op[vnop_compound_open_desc.vdesc_offset])(&a);
 +#if defined(MYRON_EARLY_PROGRESS)
-+	myron_observe_poster_io(ctx, dvp, cnp, want_create ? 2 : 1, vap, _err);
++	if (ctx) {
++		unsigned active = vap && VATTR_IS_ACTIVE(vap, va_dataprotect_class);
++		myron_observe_poster_io(ctx, dvp, cnp, want_create ? 2 : 1, active, active ? vap->va_dataprotect_class : 0, _err);
++	}
 +#endif
  	if (want_create) {
  		if (_err == 0 && *vpp) {
  			DTRACE_FSINFO(compound_open, vnode_t, *vpp);
-@@ -3697,6 +3756,9 @@
+@@ -3697,6 +3758,12 @@
  	a.a_context = ctx;
  
  	_err = (*dvp->v_op[vnop_create_desc.vdesc_offset])(&a);
 +#if defined(MYRON_EARLY_PROGRESS)
-+	myron_observe_poster_io(ctx, dvp, cnp, 3, vap, _err);
++	if (ctx) {
++		unsigned active = vap && VATTR_IS_ACTIVE(vap, va_dataprotect_class);
++		myron_observe_poster_io(ctx, dvp, cnp, 3, active, active ? vap->va_dataprotect_class : 0, _err);
++	}
 +#endif
  	if (_err == 0 && *vpp) {
  		DTRACE_FSINFO(create, vnode_t, *vpp);
  	}
-@@ -3805,6 +3867,9 @@
+@@ -3805,6 +3872,9 @@
  	a.a_context = ctx;
  
  	_err = (*vp->v_op[vnop_open_desc.vdesc_offset])(&a);
 +#if defined(MYRON_EARLY_PROGRESS)
-+	myron_observe_poster_io(ctx, vp, NULL, 0, NULL, _err);
++	myron_observe_poster_io(ctx, vp, NULL, 0, 0, 0, _err);
 +#endif
  	DTRACE_FSINFO(open, vnode_t, vp);
  
  	return _err;
-@@ -3931,6 +3996,9 @@
+@@ -3901,6 +3971,13 @@
  	a.a_context = ctx;
  
+ 	_err = (*vp->v_op[vnop_getattr_desc.vdesc_offset])(&a);
++#if defined(MYRON_EARLY_PROGRESS)
++	if (myron_poster_waiting_read() && vap && VATTR_IS_ACTIVE(vap, va_dataprotect_class) &&
++	    vnode_vtype(vp) == VDIR) {
++		unsigned returned = !_err && VATTR_IS_SUPPORTED(vap, va_dataprotect_class);
++		myron_observe_poster_io(ctx, vp, NULL, 5, returned, returned ? vap->va_dataprotect_class : 0, _err);
++	}
++#endif
+ 	DTRACE_FSINFO(getattr, vnode_t, vp);
+ 
+ 	return _err;
+@@ -3930,7 +4007,14 @@
+ 	a.a_vap = vap;
+ 	a.a_context = ctx;
+ 
++#if defined(MYRON_EARLY_PROGRESS)
++	const unsigned requested = vap && VATTR_IS_ACTIVE(vap, va_dataprotect_class);
++	const unsigned protection = requested ? vap->va_dataprotect_class : 0;
++#endif
  	_err = (*vp->v_op[vnop_setattr_desc.vdesc_offset])(&a);
 +#if defined(MYRON_EARLY_PROGRESS)
-+	myron_observe_poster_io(ctx, vp, NULL, 4, vap, _err);
++	if (requested) myron_observe_poster_io(ctx, vp, NULL, 4, 1, protection, _err);
 +#endif
  	DTRACE_FSINFO(setattr, vnode_t, vp);
  

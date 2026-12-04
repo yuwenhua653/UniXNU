@@ -37,7 +37,18 @@ def inspect_stack(path, tool):
         sys.path.pop(0)
     image = Image(Path(path).read_bytes())
     records = prelink_info(image)[1]['_PrelinkInfoDictionary']
-    return stack_rule(records, image.entries)
+    rule = stack_rule(records, image.entries)
+    driver = Image(image.data, image.entries[rule['executable']][1])
+    code = [section for section in driver.sections
+            if section['name'] == '__text' and section['segment'] in ('__TEXT', '__TEXT_EXEC')
+            and section['size'] > 0]
+    if not code:
+        raise ValueError('IONetworkStack driver has no executable text section')
+    for section in code:
+        offset = driver.offset(section['va'], section['size'])
+        if offset + section['size'] > len(image.data):
+            raise ValueError('Truncated IONetworkStack driver text')
+    return rule
 
 
 def include_stack(path, tool, roots):

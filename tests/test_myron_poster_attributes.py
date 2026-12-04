@@ -26,6 +26,7 @@ def main():
         source = root / "observer.c"
         source.write_text(r'''#define _POSIX_C_SOURCE 200809L
 #include <assert.h>
+#include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -57,6 +58,9 @@ typedef struct proc *proc_t;
 struct componentname { const char *cn_nameptr; int cn_namelen,cn_flags; };
 struct vnode_attr { unsigned active,va_dataprotect_class; };
 #define VATTR_IS_ACTIVE(v,field) ((v)->active)
+#ifndef EJUSTRETURN
+#define EJUSTRETURN 5002
+#endif
 enum { EKEEPLOOKING=5001, ISLASTCN=1 };
 static unsigned test_vid=7;
 static unsigned vnode_vid(vnode_t vp){assert(vp);return test_vid;}
@@ -85,7 +89,7 @@ static const char *kernel_strnstr(const char *s,const char *needle,size_t cap) {
 #undef strnstr
 #define BASE "/private/var/mobile/Containers/Data/Application/01234567-89ab-cdef-0123-456789abcdef/Library/Application Support/PRBPosterExtensionDataStore/"
 int main(void) {
- char out[2048] = {0};
+ char out[4096] = {0};
  size_t n=0;
  unsigned version=0;
  assert(poster_role(BASE "59", &version)==0 && version==59);
@@ -129,6 +133,18 @@ int main(void) {
  assert(strstr(out,"[PosterBoard directory Extensions useraccess]\nstore_version=59\ngetattr_errno=13\nattribute_returned=0\n["));
  assert(strstr(out,"[PosterBoard directory GalleryCache protection]\nstore_version=60\ngetattr_errno=0\nattribute_returned=1\nprotection_class=3\n"));
  assert(!strstr(out,"01234567") && !strstr(out,"protection_class=4"));
+ static const char native_db[]="PBFPosterExtensionDataStoreSQLiteDatabase.sqlite3";
+ struct componentname db_name={native_db,(int)sizeof(native_db)-1,ISLASTCN};
+ struct componentname gallery={"GalleryCache",12,ISLASTCN};
+ struct componentname unrelated={"other.sqlite",12,ISLASTCN};
+ myron_poster_discovery(&proc,&dir,&db_name,false,ENOENT);
+ myron_poster_discovery(&proc,&dir,&db_name,false,EACCES);
+ myron_poster_discovery(&proc,&dir,&db_name,false,EJUSTRETURN);
+ myron_poster_discovery(&proc,&dir,&unrelated,false,EACCES);
+ myron_poster_discovery(&proc,&dir,&gallery,true,EACCES);
+ assert(poster_io[PosterStoreDb][6].failed==1 && poster_io[PosterStoreDb][6].first_errno==ENOENT);
+ assert(poster_io[PosterStoreDb][7].failed==1 && poster_io[PosterStoreDb][7].first_errno==EACCES);
+ assert(poster_io[PosterStoreDir][9].failed==1 && poster_io[PosterStoreDir][9].first_errno==EACCES);
  struct componentname database={"test.sqlite",11,ISLASTCN};
  myron_observe_poster_io(&proc,&dir,&database,2,1,3,EKEEPLOOKING);
  assert(!poster_io[PosterStoreDb][2].failed);

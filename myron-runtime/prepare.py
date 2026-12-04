@@ -190,6 +190,24 @@ prelink=u/'kits/XnuPrelink'""")
     apply_half_scanout(d,replace)
     from compute_profile import apply as apply_compute_profile
     apply_compute_profile(root)
+    # InterfaceNamer waits for the native stack before publishing network discovery.
+    # Keep the executable as a board root for both normal and replay prelinks.
+    profile = d/'upstream-overlay/profiles/os/ios-27.0.1-24A446-iphone12-1/profile.toml'
+    replace(profile, '"com.apple.iokit.IOReportFamily",',
+            '"com.apple.iokit.IONetworkingFamily", "com.apple.iokit.IOReportFamily",')
+    shutil.copyfile(here/'network_stack.py', d/'network_stack.py')
+    desktop = d/'prepare_desktop.py'
+    replace(desktop, "        summary['kernelcache'] = str(cache)",
+            "        summary['kernelcache'] = str(cache)\n"
+            "        from network_stack import include_stack\n"
+            "        summary['network_stack'] = include_stack(cache, upstream/'kits/XnuPrelink', "
+            "profile['kernel']['prelink']['roots'])")
+    replace(desktop, "                        from storage_boot_hook import verify_chain",
+            "                        if mode == 'root':\n"
+            "                            from network_stack import verify_stack\n"
+            "                            evidence['network_stack'] = verify_stack(retained_output, "
+            "upstream/'kits/XnuPrelink', summary['network_stack'])\n"
+            "                        from storage_boot_hook import verify_chain")
     from poster_attributes import apply as apply_poster_attributes
     apply_poster_attributes(d, replace)
     subprocess.run(['patch','-s','-F','0','-p1','-i',str(here/'myron-desktop-latency.patch')],

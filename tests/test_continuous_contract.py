@@ -4,6 +4,9 @@ import json
 import sys
 from pathlib import Path
 import unittest
+from unittest.mock import patch
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'myron-runtime'))
+import network_stack
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from myron_continuous_contract import kernel_definitions, require_buffer_trace, BUFFER_TRACE_SYMBOLS, BUFFER_TRACE_MARKER, require_exit_trace, EXIT_TRACE_SYMBOLS, EXIT_TRACE_MARKER
 from myron_continuous_contract import require_lockdown_state, LOCKDOWN_STATE_SYMBOLS, REBOOT_TRACE_MARKER, CONSOLE_ROUTE_MARKER, SHUTDOWN_LOG_MARKER, SHUTDOWN_LOG_REASON_MARKERS, SHUTDOWN_LOG_SYMBOLS
@@ -152,6 +155,42 @@ class ContractTests(unittest.TestCase):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 require_scanout_handoff(kernel_definitions(self.buffer_sample(symbols=names, missing=name,
                     text=b'scanout_logo_stages=\0')), stage_caption=True)
+
+class NetworkStackTests(unittest.TestCase):
+    family = network_stack.NETWORK_FAMILY
+
+    def entry(self, publisher=None):
+        return {'CFBundleIdentifier': publisher or self.family, 'IOKitPersonalities': {
+            'Network stack': {'IOClass': 'IONetworkStack', 'CFBundleIdentifier': self.family,
+                              'IOProviderClass': 'IOResources', 'IOResourceMatch': 'IOBSD'}}}
+
+    def test_executable_and_matching_dictionary_are_both_required(self):
+        entry = self.entry()
+        rule = network_stack.stack_rule([entry], {self.family})
+        self.assertEqual(rule['provider'], 'IOResources')
+        for records, members in [([entry], {}), ([], {self.family}),
+                                 ([entry, entry], {self.family}),
+                                 ([{'CFBundleIdentifier': self.family}], {self.family})]:
+            with self.assertRaises(ValueError):
+                network_stack.stack_rule(records, members)
+
+    def test_codeless_publisher_and_existing_roots(self):
+        rule = network_stack.stack_rule([self.entry('test.network.publisher')], {self.family})
+        roots = ['existing', self.family]
+        with patch.object(network_stack, 'inspect_stack', return_value=rule):
+            for _ in range(2):
+                network_stack.include_stack('donor', 'prelink', roots)
+        self.assertEqual(roots, ['existing', self.family, 'test.network.publisher'])
+
+    def test_final_rule_compares_the_complete_donor_dictionary(self):
+        original = self.entry()
+        changed = self.entry()
+        changed['IOKitPersonalities']['Network stack']['IOResourceMatch'] = 'different'
+        expected = network_stack.stack_rule([original], {self.family})
+        actual = network_stack.stack_rule([changed], {self.family})
+        with patch.object(network_stack, 'inspect_stack', return_value=actual):
+            with self.assertRaises(ValueError):
+                network_stack.verify_stack('output', 'prelink', expected)
 
 if __name__=='__main__':unittest.main()
 

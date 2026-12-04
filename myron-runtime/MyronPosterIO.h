@@ -6,7 +6,7 @@ extern int snprintf(char *, size_t, const char *, ...);
 #endif
 enum { PosterStoreDb, PosterStoreSidecar, PosterStoreOther, PosterStoreDir,
        PosterBackgroundCaml, PosterFloatingCaml, PosterBackgroundHeic, PosterFloatingHeic, PosterIOKinds };
-enum { PosterIOOps = 6 };
+enum { PosterIOOps = 10 };
 static struct {
     unsigned ok, failed, first_errno, class_seen, first_error_class, class_on_error;
 } poster_io[PosterIOKinds][PosterIOOps];
@@ -84,7 +84,8 @@ void myron_poster_io_record(const char *parent,const char *leaf,unsigned data,un
             int directory=(n>0 && (size_t)n<sizeof(whole))?poster_role(whole,&version):-1;
             if (directory>=0) {
                 kind=PosterStoreDir;
-                poster_pair_attribute((unsigned)directory,version,op,error,requested,value,token,generation);
+                if (op==4 || op==5)
+                    poster_pair_attribute((unsigned)directory,version,op,error,requested,value,token,generation);
             }
             else if (role<0) return;
             else kind=PosterStoreOther;
@@ -120,7 +121,8 @@ void myron_poster_io_record(const char *parent,const char *leaf,unsigned data,un
 static void myron_log_poster_io(char *out,size_t cap,size_t *at) {
     static const char *const kinds[]={"store_db","store_sidecar","store_other","store_directory",
                                      "background_caml","floating_caml","background_heic","floating_heic"};
-    static const char *const ops[]={"open","compound_open","compound_create","create","set_protection","get_protection"};
+    static const char *const ops[]={"open","compound_open","compound_create","create","set_protection","get_protection",
+                                     "lookup","lookup_error","mkdir","mkdir_error"};
     static const char *const dirs[]={"version","Extensions","GalleryCache"};
     for (unsigned r=0;r<PosterRoles;++r) {
         unsigned state=__atomic_load_n(&poster_roundtrip[r].state,__ATOMIC_ACQUIRE);

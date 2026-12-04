@@ -39,7 +39,7 @@
  void boot_progress_user_pac(const struct boot_progress_user_pac_state *);
 --- a/bsd/vfs/kpi_vfs.c
 +++ b/bsd/vfs/kpi_vfs.c
-@@ -3563,6 +3563,61 @@
+@@ -3563,6 +3563,96 @@
   *		be returned by HFS from hfs_lookup, not including additional
   *		error code which may be propagated from underlying routines.
   */
@@ -96,12 +96,57 @@
 +	myron_poster_io_record(path, leaf, data, operation, (unsigned)result,
 +	    requested, value, (uintptr_t)vp, vnode_vid(vp));
 +}
++
++/* Check names before resolving paths on the ordinary namei fast path. */
++static inline void
++myron_poster_discovery(vfs_context_t ctx, vnode_t parent, struct componentname *cnp,
++    bool mkdir_op, int result)
++{
++	if (!cnp || !(cnp->cn_flags & ISLASTCN) || !cnp->cn_nameptr ||
++	    result == EJUSTRETURN || result == EKEEPLOOKING) return;
++	const char *name = cnp->cn_nameptr;
++	int n = cnp->cn_namelen;
++	if (n <= 0 || n > 80) return;
++	/* Only version directories and the datastore's own fixed filenames. */
++	static const char db[] = "PBFPosterExtensionDataStoreSQLiteDatabase.sqlite3";
++	bool match = (n == 10 && !memcmp(name, "Extensions", 10)) ||
++	    (n == 12 && !memcmp(name, "GalleryCache", 12));
++	if (!match && name[0] >= '1' && name[0] <= '9' && n <= 10) {
++		match = true;
++		for (int i = 1; i < n; ++i) {
++			if (name[i] < '0' || name[i] > '9') { match = false; break; }
++		}
++	}
++	if (!match && !mkdir_op && n >= (int)sizeof(db)-1 &&
++	    !memcmp(name, db, sizeof(db)-1)) {
++		const char *suffix = name + sizeof(db)-1;
++		int left = n - ((int)sizeof(db)-1);
++		match = !left || (left == 4 && (!memcmp(suffix, "-wal", 4) ||
++		    !memcmp(suffix, "-shm", 4))) || (left == 8 && !memcmp(suffix, "-journal", 8));
++	}
++	if (!match || !ctx) return;
++	proc_t proc = vfs_context_proc(ctx);
++	if (!proc || strcmp(proc->p_name, "PosterBoard")) return;
++	unsigned op = mkdir_op ? (result && result != EEXIST ? 9 : 8) :
++	    (result && result != ENOENT ? 7 : 6);
++	myron_observe_poster_io(ctx, parent, cnp, op, 0, 0, result);
++}
 +#endif
 +
  errno_t
  VNOP_LOOKUP(vnode_t dvp, vnode_t *vpp, struct componentname *cnp, vfs_context_t ctx)
  {
-@@ -3633,6 +3688,12 @@
+@@ -3576,6 +3666,9 @@
+ 	a.a_context = ctx;
+ 
+ 	_err = (*dvp->v_op[vnop_lookup_desc.vdesc_offset])(&a);
++#if defined(MYRON_EARLY_PROGRESS)
++	myron_poster_discovery(ctx, dvp, cnp, false, _err);
++#endif
+ 	if (_err == 0 && *vpp) {
+ 		DTRACE_FSINFO(lookup, vnode_t, *vpp);
+ 	}
+@@ -3633,6 +3726,12 @@
  	}
  
  	_err = (*dvp->v_op[vnop_compound_open_desc.vdesc_offset])(&a);
@@ -114,7 +159,7 @@
  	if (want_create) {
  		if (_err == 0 && *vpp) {
  			DTRACE_FSINFO(compound_open, vnode_t, *vpp);
-@@ -3697,6 +3758,12 @@
+@@ -3697,6 +3796,12 @@
  	a.a_context = ctx;
  
  	_err = (*dvp->v_op[vnop_create_desc.vdesc_offset])(&a);
@@ -127,7 +172,7 @@
  	if (_err == 0 && *vpp) {
  		DTRACE_FSINFO(create, vnode_t, *vpp);
  	}
-@@ -3805,6 +3872,9 @@
+@@ -3805,6 +3910,9 @@
  	a.a_context = ctx;
  
  	_err = (*vp->v_op[vnop_open_desc.vdesc_offset])(&a);
@@ -137,7 +182,7 @@
  	DTRACE_FSINFO(open, vnode_t, vp);
  
  	return _err;
-@@ -3901,6 +3971,13 @@
+@@ -3901,6 +4009,13 @@
  	a.a_context = ctx;
  
  	_err = (*vp->v_op[vnop_getattr_desc.vdesc_offset])(&a);
@@ -151,7 +196,7 @@
  	DTRACE_FSINFO(getattr, vnode_t, vp);
  
  	return _err;
-@@ -3930,7 +4007,14 @@
+@@ -3930,7 +4045,14 @@
  	a.a_vap = vap;
  	a.a_context = ctx;
  
@@ -166,3 +211,23 @@
  	DTRACE_FSINFO(setattr, vnode_t, vp);
  
  #if CONFIG_APPLEDOUBLE
+@@ -5098,6 +5220,9 @@
+ 	a.a_context = ctx;
+ 
+ 	_err = (*dvp->v_op[vnop_mkdir_desc.vdesc_offset])(&a);
++#if defined(MYRON_EARLY_PROGRESS)
++	myron_poster_discovery(ctx, dvp, cnp, true, _err);
++#endif
+ 	if (_err == 0 && *vpp) {
+ 		DTRACE_FSINFO(mkdir, vnode_t, *vpp);
+ 	}
+@@ -5135,6 +5260,9 @@
+ 	a.a_reserved = NULL;
+ 
+ 	_err = (*dvp->v_op[vnop_compound_mkdir_desc.vdesc_offset])(&a);
++#if defined(MYRON_EARLY_PROGRESS)
++	myron_poster_discovery(ctx, dvp, &ndp->ni_cnd, true, _err);
++#endif
+ 	if (_err == 0 && *vpp) {
+ 		DTRACE_FSINFO(compound_mkdir, vnode_t, *vpp);
+ 	}

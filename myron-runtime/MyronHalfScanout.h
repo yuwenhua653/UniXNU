@@ -38,21 +38,28 @@ static inline bool myron_half_rows(volatile void *dst,uint64_t dstLength,uint64_
             // pixel is still derived from the current, fully fenced input.
             if(width>=16 && myron_half_flat_pair(in+uint64_t(width/4)*8) &&
                myron_half_flat_pair(in+uint64_t(width-2-width/4)*8)) {
+                // A run may span several groups. The RGB key cannot equal the
+                // initial sentinel since it uses only the low 48 bits.
+                uint64_t previousRGB=~uint64_t(0), previousPair=0;
                 for(;width-x>=4;x+=4) {
                     const uint8_t *group=in+uint64_t(x)*8;
                     const uint64_t a=myron_half_load(group);
                     const uint64_t b=myron_half_load(group+8);
                     const uint64_t c=myron_half_load(group+16);
                     const uint64_t d=myron_half_load(group+24);
-                    const uint64_t first=myron_half_pixel(a,table);
                     // Alpha is forced opaque. A solid four-pixel run needs only
                     // one RGB conversion even if its source alpha varies.
                     if(!(((a^b)|(a^c)|(a^d)) & myron_half_rgb_mask)) {
-                        const uint64_t pair=first|(first<<32);
-                        out[x/2]=pair;
-                        out[x/2+1]=pair;
+                        const uint64_t rgb=a & myron_half_rgb_mask;
+                        if(rgb!=previousRGB) {
+                            const uint64_t pixel=myron_half_pixel(a,table);
+                            previousPair=pixel|(pixel<<32);
+                            previousRGB=rgb;
+                        }
+                        out[x/2]=previousPair;
+                        out[x/2+1]=previousPair;
                     } else {
-                        out[x/2]=first|(uint64_t(myron_half_pixel(b,table))<<32);
+                        out[x/2]=uint64_t(myron_half_pixel(a,table))|(uint64_t(myron_half_pixel(b,table))<<32);
                         out[x/2+1]=uint64_t(myron_half_pixel(c,table))|(uint64_t(myron_half_pixel(d,table))<<32);
                     }
                 }

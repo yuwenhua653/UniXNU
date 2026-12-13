@@ -13,10 +13,20 @@ ORIGINAL_MODULES = (
  '3d81f304c3bc3c05ed32e729b64788ba245f69302ff6ede8c1272a38a7136ec5',
  '4a9332cd17629a94587fe3899157a397b4b9e0a48adad88f8bdf4b293a953ae9',
 )
-# Already compiled arm64e iOS27 component; no new component build is triggered.
+# Repacking changes the archive digest even when the signed binaries are identical.
+# Keep transport pins in one place and check the build and binary identities below.
+CONTRACT = json.loads(Path(__file__).with_name('metal-addon-contract.json').read_text())
 COMPONENT = dict(run=45925023720,commit='80b1c03cfa826cc34f8e06b93d7bebd4eae40f82',
- artifact_sha256='14f73775ea5109f39d8a94837999ddc79ddb46bc76b1b2e87b47e691a1e12549')
-DATA_HELPER = {'run': 46138629408, 'commit': '04e7cd30dfc27121a76da657e8a270df7cce3252', 'artifact_sha256': 'fa908a1e267c0d1b961123cbab6f15a1d8a4670599feff0e40608105120e8918', 'binary_sha256': 'f366e8b64c47e77948ee3b3ff9cd12b4e5946ebe4816095783051692294a0722', 'cdhash': '3dd19ecadbfdcd0c62772e75ab5a304ae1e91cc3', 'earlyboot_sha256': 'a55c32fbe93a46f249ef36cd6348d5b2bb22d0236eaab2084af0058f9a03127b', 'earlyboot_cdhash': '45f55d762e4127e05bb9dbb08ab1938a33a0fd4e'}
+ artifact_sha256=CONTRACT['component']['artifact_sha256'])
+DATA_HELPER = {
+    'run': 46138629408,
+    'commit': '04e7cd30dfc27121a76da657e8a270df7cce3252',
+    'artifact_sha256': CONTRACT['data_helper']['artifact_sha256'],
+    'binary_sha256': 'f366e8b64c47e77948ee3b3ff9cd12b4e5946ebe4816095783051692294a0722',
+    'cdhash': '3dd19ecadbfdcd0c62772e75ab5a304ae1e91cc3',
+    'earlyboot_sha256': 'a55c32fbe93a46f249ef36cd6348d5b2bb22d0236eaab2084af0058f9a03127b',
+    'earlyboot_cdhash': '45f55d762e4127e05bb9dbb08ab1938a33a0fd4e',
+}
 
 
 def verify_helper_sources(report):
@@ -121,14 +131,10 @@ def addon(files):
  return b'NGPUADD2'+struct.pack('<IIQ',len(files),0,24+len(body))+body
 
 
-def prepare(archive,original_path,out,helper_archive=None):
+def verified_files(archive,helper_archive):
  report=audit(archive,COMPONENT['artifact_sha256'])
- original=original_path.read_bytes()
- helper_archive=helper_archive or os.environ.get('MYRON_DATA_HELPER_ARTIFACT')
  require(bool(helper_archive),'Pinned Data helper artifact required')
  helper_files=data_helper(helper_archive)
- hashes=[x['cdhash'] for x in report['images'].values()]+[DATA_HELPER['cdhash'],DATA_HELPER['earlyboot_cdhash']]
- trust=owner_trust(original,hashes)
  files={}
  with zipfile.ZipFile(archive) as z:
   base='build/adreno-metal-plugin27/'
@@ -140,6 +146,14 @@ def prepare(archive,original_path,out,helper_archive=None):
  # Publication marker is outside the sealed bundle; code signatures unchanged.
  files['addons/NativeAdrenoMetal.publish']=(0o644,b'1\n')
  files.update(helper_files)
+ return report,files
+
+
+def prepare(archive,original_path,out,helper_archive=None):
+ report,files=verified_files(archive,helper_archive or os.environ.get('MYRON_DATA_HELPER_ARTIFACT'))
+ original=original_path.read_bytes()
+ hashes=[x['cdhash'] for x in report['images'].values()]+[DATA_HELPER['cdhash'],DATA_HELPER['earlyboot_cdhash']]
+ trust=owner_trust(original,hashes)
  blob=addon(files)
  result=dict(format=1,target='iPhone12,1/24A446',component=COMPONENT,
   images=report['images'],original_trust_sha256=ORIGINAL_SHA,

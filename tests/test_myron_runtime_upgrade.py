@@ -2,7 +2,9 @@
 """Exercise seed identity and app budgeting before a native build."""
 import argparse
 import ast
+import contextlib
 import hashlib
+import io
 import json
 import re
 import plistlib
@@ -43,6 +45,53 @@ class Upgrade(unittest.TestCase):
         with patch.object(sources,'api',return_value={'artifacts': []}):
             with self.assertRaisesRegex(ValueError,'No retained'):
                 sources.select_source(repo,branch)
+
+    def test_seed_only_fallback_requires_same_successful_producer(self):
+        repo, branch = 'owner/project', 'test'
+        ref = dict(repository_id=3, head_repository_id=3, head_branch=branch, head_sha='b'*40)
+        def artifact(number, **changes):
+            return dict(id=100+number, name=sources.SEED_ARTIFACT, expired=False,
+                        workflow_run=dict(ref, id=number, **changes))
+        run = dict(status='completed', conclusion='success', event='push', path=sources.WORKFLOW,
+                   head_branch=branch, head_sha=ref['head_sha'], head_repository=dict(full_name=repo))
+        pages = [
+            {'artifacts': [dict(artifact(9), name=sources.ARTIFACT, expired=True)]},
+            {'artifacts': [dict(artifact(8), expired=True), artifact(7, head_repository_id=4),
+                           artifact(6, head_branch='other'), artifact(5), artifact(4), artifact(3),
+                           artifact(2), artifact(1)]},
+            dict(run, conclusion='failure'), dict(run, path='.github/workflows/other.yml'),
+            dict(run, head_sha='a'*40), dict(run, head_repository=dict(full_name='fork/project')), run,
+        ]
+        with patch.object(sources, 'api', side_effect=pages) as query:
+            self.assertEqual(sources.select_source(repo, branch),
+                             dict(run_id=1, artifact_id=101, commit=ref['head_sha'],
+                                  seed_file='retained-data.dbr'))
+        self.assertIn(f'name={sources.SEED_ARTIFACT}&', query.call_args_list[1].args[0])
+
+    def test_seed_only_cli_checks_contents_and_excludes_native_inputs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source, output = root/'retained-data.dbr', root/'out'
+            source.write_bytes(b'packed seed fixture')
+            args = ['--seed-file', str(source), '--out', str(output)]
+            producer = ['--run-id', '42', '--source-commit', 'a'*40]
+            for extra in (['--boot', 'boot'], ['--manifest', 'deployment.json']):
+                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    seed.main(args + producer + extra)
+            for incomplete in ([], producer[:2], producer[2:], ['--run-id', '42', '--source-commit', 'bad']):
+                with self.assertRaisesRegex(ValueError, 'run and commit'):
+                    seed.main(args + incomplete)
+            with self.assertRaisesRegex(ValueError, 'seed differs'):
+                seed.main(args + producer)
+            self.assertFalse(output.exists())
+            with patch.object(seed, 'TRANSPORT', hashlib.sha256(source.read_bytes()).hexdigest()):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    seed.main(args + producer)
+                self.assertEqual(output.read_bytes(), source.read_bytes())
+                source.write_bytes(b'corrupt fixture')
+                with self.assertRaisesRegex(ValueError, 'seed differs'):
+                    seed.main(args + producer)
+                self.assertEqual(output.read_bytes(), b'packed seed fixture')
 
     def test_seed_carrier_requires_matching_producer_and_boot(self):
         with tempfile.TemporaryDirectory() as folder:

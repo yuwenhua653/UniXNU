@@ -3,6 +3,7 @@
 import hashlib
 import json
 from pathlib import Path
+import re
 import shutil
 import struct
 
@@ -16,6 +17,20 @@ BOOT_HASHES = {'dd9676f5ff641e11f6ddbfdb3be7d48512e14cb90cf23720c196b299187e6e9d
 
 def require(ok, message):
     if not ok: raise ValueError(message)
+
+def save_seed(payload, output):
+    require(hashlib.sha256(payload).hexdigest() == TRANSPORT, 'Retained Data seed differs')
+    Path(output).write_bytes(payload)
+
+def copy_retained_seed(seed_file, output, *, run_id, source_commit):
+    # These artifacts predate producer.json. The selector checks the workflow
+    # and commit, and download-artifact binds the artifact ID to that run.
+    require(run_id and run_id > 0 and re.fullmatch(r'[0-9a-f]{40}', source_commit or ''),
+            'Expected the selected seed artifact run and commit')
+    source = Path(seed_file)
+    require(source.name == 'retained-data.dbr' and source.is_file() and not source.is_symlink(),
+            'Expected a regular retained-data.dbr artifact')
+    save_seed(source.read_bytes(), output)
 
 def extract(boot, manifest, output, *, run_id=None, source_commit=None):
     """Accept an original pinned boot or a native package bound to the selected CI run."""
@@ -73,9 +88,7 @@ def extract(boot, manifest, output, *, run_id=None, source_commit=None):
             if name.lower()==part.lower():found.append(((struct.unpack_from('<H',e,20)[0]<<16)|struct.unpack_from('<H',e,26)[0],struct.unpack_from('<I',e,28)[0]))
         require(len(found)==1, 'Missing/ambiguous seed path')
         cl,size=found[0]
-    seed=chain(cl)[:size]
-    require(hashlib.sha256(seed).hexdigest()==TRANSPORT, 'Retained Data seed differs')
-    Path(output).write_bytes(seed)
+    save_seed(chain(cl)[:size], output)
 
 def unpack(seed, raw):
     import data_seed
@@ -111,10 +124,24 @@ def reuse(seed, output):
     (output/'volume.json').write_text(json.dumps(report,indent=2)+'\n')
     return report
 
-if __name__=='__main__':
+def main(argv=None):
     import argparse
-    p=argparse.ArgumentParser();p.add_argument('--boot',type=Path,required=True)
-    p.add_argument('--manifest',type=Path,required=True);p.add_argument('--out',type=Path,required=True)
-    p.add_argument('--run-id',type=int);p.add_argument('--source-commit')
-    a=p.parse_args();extract(a.boot,a.manifest,a.out,run_id=a.run_id,source_commit=a.source_commit)
+    parser = argparse.ArgumentParser(description=__doc__)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument('--boot', type=Path)
+    source.add_argument('--seed-file', type=Path)
+    parser.add_argument('--manifest', type=Path)
+    parser.add_argument('--out', type=Path, required=True)
+    parser.add_argument('--run-id', type=int)
+    parser.add_argument('--source-commit')
+    args = parser.parse_args(argv)
+    if (args.boot is None) != (args.manifest is None):
+        parser.error('--boot and --manifest must be supplied together')
+    if args.seed_file is not None:
+        copy_retained_seed(args.seed_file, args.out, run_id=args.run_id, source_commit=args.source_commit)
+    else:
+        extract(args.boot, args.manifest, args.out, run_id=args.run_id, source_commit=args.source_commit)
     print('PASS: retained Data seed '+TRANSPORT)
+
+if __name__ == '__main__':
+    main()

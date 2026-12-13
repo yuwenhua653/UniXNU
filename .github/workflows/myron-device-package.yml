@@ -35,6 +35,7 @@ jobs:
       - name: Refuse stale Data helper binaries before starting a full build
         run: |
           python3 myron-gpu/check_data_helper_contract.py
+          python3 tests/test_myron_package_components.py
           python3 tests/test_myron_earlyboot_donor.py
       - name: Check staged symbol contracts before building
         run: |
@@ -346,7 +347,7 @@ jobs:
         with:
           name: myron-a840-firmware-inputs
           path: ${{ runner.temp }}/gpu-firmware
-      - name: Select a live native package containing the retained Data seed
+      - name: Select a live native package or a standalone retained Data seed
         id: retained-source
         env:
           GH_TOKEN: ${{ github.token }}
@@ -362,11 +363,21 @@ jobs:
         env:
           SOURCE_RUN: ${{ steps.retained-source.outputs.run_id }}
           SOURCE_COMMIT: ${{ steps.retained-source.outputs.commit }}
+          SEED_FILE: ${{ steps.retained-source.outputs.seed_file }}
+        shell: bash
         run: |
           source_dir="$RUNNER_TEMP/retained-data-source"
-          python3 myron-runtime/reuse_data_seed.py --boot "$source_dir/root-startup.img" \
-            --manifest "$source_dir/deployment.json" --run-id "$SOURCE_RUN" \
+          if [[ -n "$SEED_FILE" ]]; then
+            source_args=(--seed-file "$source_dir/$SEED_FILE")
+          else
+            source_args=(--boot "$source_dir/root-startup.img" --manifest "$source_dir/deployment.json")
+          fi
+          python3 myron-runtime/reuse_data_seed.py "${source_args[@]}" --run-id "$SOURCE_RUN" \
             --source-commit "$SOURCE_COMMIT" --out "$RUNNER_TEMP/retained-data.dbr"
+      - name: Verify pinned Metal and Data helper artifacts before installing build tools
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 myron-gpu/fetch_package_components.py
       - name: Check authenticated public-header access before build setup
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -427,28 +438,6 @@ jobs:
           "$tools_dir/ipsw" version
           ln -s "$(brew --prefix llvm)/bin/llvm-objcopy" "$tools_dir/llvm-objcopy"
           echo "$tools_dir" >> "$GITHUB_PATH"
-      - name: Fetch and verify the pinned iPhone Metal component before native compilation
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh api repos/yuwenhua653/UniXNU/actions/artifacts/15167079658/zip > "$RUNNER_TEMP/myron-metal-component.zip"
-          python3 myron-gpu/audit_userspace_artifact.py "$RUNNER_TEMP/myron-metal-component.zip" \
-            --sha256 14f73775ea5109f39d8a94837999ddc79ddb46bc76b1b2e87b47e691a1e12549 \
-            --output "$RUNNER_TEMP/myron-metal-component-audit.json"
-      - name: Fetch the signed Data expansion helper
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh api repos/yuwenhua653/UniXNU/actions/artifacts/15261240396/zip > "$RUNNER_TEMP/myron-data-helper.zip"
-          python3 - <<'PYHELPER'
-          import sys
-          sys.path.insert(0,'myron-gpu')
-          from prepare_metal_sidecars import data_helper
-          import os
-          data_helper(os.environ['RUNNER_TEMP']+'/myron-data-helper.zip')
-          print('PASS: pinned helper archive, signed code pages and identity')
-          PYHELPER
-          echo "MYRON_DATA_HELPER_ARTIFACT=$RUNNER_TEMP/myron-data-helper.zip" >> "$GITHUB_ENV"
       - name: Check retained Data byte identity before native compilation
         run: |
           python3 myron27-build.py --source-only
@@ -462,6 +451,7 @@ jobs:
           MYRON_GPU_NATIVE: '1'
           MYRON_PACKED_KERNEL: '1'
           MYRON_METAL_ARTIFACT: ${{ runner.temp }}/myron-metal-component.zip
+          MYRON_DATA_HELPER_ARTIFACT: ${{ runner.temp }}/myron-data-helper.zip
           MYRON_DATA_GROW: '16'
           MYRON_GPU_FIRMWARE: ${{ runner.temp }}/gpu-firmware
           MYRON_INPUT_SHA256: ${{ inputs.inputs_sha256 || '8e0b3b98e48ade9ff82ac4f85128e37327f2e69ac4191add64552b85a9e6ba48' }}

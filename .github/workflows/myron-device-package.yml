@@ -374,10 +374,27 @@ jobs:
           fi
           python3 myron-runtime/reuse_data_seed.py "${source_args[@]}" --run-id "$SOURCE_RUN" \
             --source-commit "$SOURCE_COMMIT" --out "$RUNNER_TEMP/retained-data.dbr"
+      - name: Restore only the two pinned public build components
+        id: component-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            ${{ runner.temp }}/myron-metal-component.zip
+            ${{ runner.temp }}/myron-data-helper.zip
+          key: myron-signed-components-v1-${{ hashFiles('myron-gpu/metal-addon-contract.json') }}
       - name: Verify pinned Metal and Data helper artifacts before installing build tools
         env:
           GH_TOKEN: ${{ github.token }}
+          MYRON_COMPONENT_CACHE_HIT: ${{ steps.component-cache.outputs.cache-hit }}
         run: python3 myron-gpu/fetch_package_components.py
+      - name: Cache verified components independently of device inputs
+        if: steps.component-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            ${{ runner.temp }}/myron-metal-component.zip
+            ${{ runner.temp }}/myron-data-helper.zip
+          key: ${{ steps.component-cache.outputs.cache-primary-key }}
       - name: Check authenticated public-header access before build setup
         env:
           GITHUB_TOKEN: ${{ github.token }}

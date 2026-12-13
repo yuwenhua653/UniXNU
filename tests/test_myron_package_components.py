@@ -1,5 +1,6 @@
 import sys
 from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -41,6 +42,37 @@ class ComponentSelection(unittest.TestCase):
                              ('head_repository', dict(full_name='fork/repo'))]:
             with self.subTest(field=field), self.assertRaises(ValueError):
                 self.select(dict(self.run, **{field: value}), [self.item])
+
+    def test_exact_cache_still_requires_successful_producer(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'cached.zip'
+            path.write_bytes(b'original')
+            pin = dict(self.pin, artifact_sha256=components.sha(path.read_bytes()))
+            args = ('owner/repo', 'phone', pin, 'build.yml', 'candidate', path)
+            with patch.object(components, 'api', return_value=self.run) as api:
+                self.assertIsNone(components.resolve(*args))
+                api.assert_called_once_with('repos/owner/repo/actions/runs/91')
+            with patch.object(components, 'api', return_value=dict(self.run, conclusion='failure')):
+                with self.assertRaises(ValueError):
+                    components.resolve(*args)
+
+    def test_missing_corrupt_or_linked_cache_requires_pinned_download(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'cached.zip'
+            original = Path(directory) / 'other.zip'
+            original.write_bytes(b'original')
+            pin = dict(self.pin, artifact_sha256=components.sha(original.read_bytes()))
+            item = dict(self.item, digest='sha256:' + pin['artifact_sha256'])
+            for case in ('missing', 'corrupt', 'symlink'):
+                path.unlink(missing_ok=True)
+                if case == 'corrupt':
+                    path.write_bytes(b'changed')
+                if case == 'symlink':
+                    path.symlink_to(original)
+                with self.subTest(case=case), patch.object(
+                        components, 'api', side_effect=[self.run, dict(artifacts=[item])]):
+                    self.assertEqual(components.resolve('owner/repo', 'phone', pin,
+                                                       'build.yml', 'candidate', path), 32)
 
 
 if __name__ == '__main__':

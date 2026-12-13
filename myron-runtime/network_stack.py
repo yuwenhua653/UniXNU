@@ -1,11 +1,33 @@
 """Keep the donor's IONetworkStack matching rule and its driver in the myron fileset."""
 import hashlib
+import json
 from pathlib import Path
 import plistlib
 import sys
 
 
 NETWORK_FAMILY = 'com.apple.iokit.IONetworkingFamily'
+
+
+def install_bindings(fixture):
+    """Add the reviewed IONetworkingFamily imports to all three native links."""
+    extra = json.loads(Path(__file__).with_name('network-24A446-bindings.json').read_text())
+    record = json.loads(fixture.read_text())
+    if extra['inputs'] != record['inputs']:
+        raise ValueError('Networking bindings and base fixture target different kernels')
+    addresses = {int(row['original'], 16) for kind in ('functions', 'data') for row in record[kind]}
+    names = {row['native_symbol'] for row in record['functions']}
+    for row in extra['functions']:
+        address = int(row['original'], 16)
+        name = row['native_symbol']
+        if address in addresses or name in names:
+            raise ValueError(f'Conflicting networking binding for {name} at {address:#x}')
+        addresses.add(address)
+        names.add(name)
+        record['functions'].append(row)
+    # The normal fixture verifier checks the donor bytes and the native symbol
+    # boundaries. XnuPrelink hashes the merged file when deciding map reuse.
+    fixture.write_text(json.dumps(record, indent=2) + '\n')
 
 
 def stack_rule(records, members):

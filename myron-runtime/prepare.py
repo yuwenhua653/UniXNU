@@ -192,6 +192,8 @@ prelink=u/'kits/XnuPrelink'""")
     apply_compute_profile(root)
     # InterfaceNamer waits for the native stack before publishing network discovery.
     # Keep the executable as a board root for both normal and replay prelinks.
+    from network_stack import install_bindings
+    install_bindings(d/'fixtures/fileset-24A446-iphone12-1-symbols.json')
     profile = d/'upstream-overlay/profiles/os/ios-27.0.1-24A446-iphone12-1/profile.toml'
     replace(profile, '"com.apple.iokit.IOReportFamily",',
             '"com.apple.iokit.IONetworkingFamily", "com.apple.iokit.IOReportFamily",')

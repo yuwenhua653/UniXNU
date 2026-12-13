@@ -1,0 +1,134 @@
+{
+  "inputs": {
+    "kernelcache_sha256": "813be26ab6bd1d8de211904eca413a1a2ebf79989f90c33a48ff0f2fcff99036",
+    "entry": "com.apple.kernel"
+  },
+  "functions": [
+    {
+      "original": "0xfffffff00a3d6260",
+      "original_size": 12,
+      "original_sha256": "0ae0c4ac0c06de545c2b8b1a08dc009b99413a5ec4088e010750414eadac2298",
+      "native_symbol": "_bpfattach",
+      "evidence": "bsd/net/bpf.c:4381. Between bpf_tap_packet_in and bpf_attach. Clears both optional callback arguments before tail-calling bpf_attach. The short wrapper alone is not unique."
+    },
+    {
+      "original": "0xfffffff00a4039ac",
+      "original_size": 708,
+      "original_sha256": "596c64e16276741287948e02b25265b4f5bc15817fa66a34adc00029f144319e",
+      "native_symbol": "_ifnet_dequeue_service_class",
+      "evidence": "bsd/net/dlil.c:3511. Validates the service class and calls ifclassq_dequeue with that class, one packet, the 1 MiB limit and a single output. The assertion names pkt.cp_ptype."
+    },
+    {
+      "original": "0xfffffff00a403c70",
+      "original_size": 524,
+      "original_sha256": "609672222317f64225ad4380dc79f4acb590cbbe937fa1a650d44c7f2c83b6d6",
+      "native_symbol": "_ifnet_dequeue_multi",
+      "evidence": "bsd/net/dlil.c:3540. Calls ifclassq_dequeue with unspecified class, caller packet count and fixed 1 MiB byte limit, returning both head and tail. Immediately precedes the byte-limited variant."
+    },
+    {
+      "original": "0xfffffff00a403e7c",
+      "original_size": 524,
+      "original_sha256": "dae193b1f37ca057f881f74bc6e112fa0902565251c865d3c09eed99e82d93e6",
+      "native_symbol": "_ifnet_dequeue_multi_bytes",
+      "evidence": "bsd/net/dlil.c:3573. Calls ifclassq_dequeue with unspecified class, fixed 2048 packet limit and caller byte limit, returning both head and tail. Distinct from the preceding packet-limited variant."
+    },
+    {
+      "original": "0xfffffff00a404088",
+      "original_size": 736,
+      "original_sha256": "f0b19ddeaa79c5166884eae9e5b97db67aeb1a4645028a93e2be0806d70c2691",
+      "native_symbol": "_ifnet_dequeue_service_class_multi",
+      "evidence": "bsd/net/dlil.c:3606. Validates the service class and passes both class and packet limit to ifclassq_dequeue with a 1 MiB byte limit. Uses head and tail, followed by dlil_post_sifflags_msg."
+    },
+    {
+      "original": "0xfffffff00a4136f0",
+      "original_size": 260,
+      "original_sha256": "d2dce33e52527d26dd044eff2f6f3889d5fb6f5151ace0f983fd2dfbf614463e",
+      "native_symbol": "_ether_del_proto",
+      "evidence": "bsd/net/ether_if_module.c:166. Scans 16-byte Ethernet descriptors backwards for the protocol family, clearing matches. Frees the empty descriptor block or trims its high-water count. Directly precedes ether_add_proto."
+    },
+    {
+      "original": "0xfffffff00a41444c",
+      "original_size": 64,
+      "original_sha256": "c6fc4a6fc6dd3c314d187851fb944cb342ab7bfc969ceef1d27af5eea3fbd0bc",
+      "native_symbol": "_ether_frameout",
+      "evidence": "bsd/net/ether_if_module.c:604. Checks the link address and frame type arguments, then tail-calls the adjacent ether_frameout_extended. Same wrapper position relative to ether_demux and ether_frameout_extended in the RELEASE reference."
+    },
+    {
+      "original": "0xfffffff00a414714",
+      "original_size": 84,
+      "original_sha256": "4067fa16fedc819b3b824947ca846c388f63b5d8450fbd8a4655322dd34dd2a4",
+      "native_symbol": "_ether_check_multi",
+      "evidence": "bsd/net/ether_if_module.c:696. After ether_frameout_extended and before ether_ioctl. Handles AF_UNSPEC and AF_LINK, checks the multicast bit, and distinguishes EADDRNOTAVAIL (49) from EAFNOSUPPORT (47)."
+    },
+    {
+      "original": "0xfffffff00a45389c",
+      "original_size": 28,
+      "original_sha256": "ca8fac614a35adf947393cab76ec767ae91bd9307c9b21816b589eea9abb1352",
+      "native_symbol": "_ifnet_set_mtu",
+      "evidence": "bsd/net/kpi_interface.c:1381. 32-bit store with EINVAL for NULL. Member offsets 0x100/0xe8 (donor/LTO). All 11 consecutive accessors between ifnet_output_raw and ifnet_set_bandwidths agree with the symbol-bearing 24A446 comparison build after accounting for entry BTI and corresponding structure offsets."
+    },
+    {
+      "original": "0xfffffff00a4538b8",
+      "original_size": 12,
+      "original_sha256": "630d2c3d3de9d5e863cc83876c84bbeb428c1efb8cc52717279aa03d6250ce34",
+      "native_symbol": "_ifnet_mtu",
+      "evidence": "bsd/net/kpi_interface.c:1392. 32-bit load returning zero for NULL. Member offsets 0x100/0xe8 (donor/LTO). All 11 consecutive accessors between ifnet_output_raw and ifnet_set_bandwidths agree with the symbol-bearing 24A446 comparison build after accounting for entry BTI and corresponding structure offsets."
+    },
+    {
+      "original": "0xfffffff00a4538d0",
+      "original_size": 28,
+      "original_sha256": "c791c437c3f5674a17a616b30de26207d5687919c00b88e7bd221a59546e9e7b",
+      "native_symbol": "_ifnet_set_addrlen",
+      "evidence": "bsd/net/kpi_interface.c:1404. 8-bit store with EINVAL for NULL. Member offsets 0xfb/0xe3 (donor/LTO). All 11 consecutive accessors between ifnet_output_raw and ifnet_set_bandwidths agree with the symbol-bearing 24A446 comparison build after accounting for entry BTI and corresponding structure offsets."
+    },
+    {
+      "original": "0xfffffff00a4538ec",
+      "original_size": 12,
+      "original_sha256": "99672863956e807c706dfd645c0242453982b694685a85b31c85adf582d72c42",
+      "native_symbol": "_ifnet_addrlen",
+      "evidence": "bsd/net/kpi_interface.c:1415. 8-bit load returning zero for NULL. Member offsets 0xfb/0xe3 (donor/LTO). All 11 consecutive accessors between ifnet_output_raw and ifnet_set_bandwidths agree with the symbol-bearing 24A446 comparison build after accounting for entry BTI and corresponding structure offsets."
+    },
+    {
+      "original": "0xfffffff00a4538f8",
+      "original_size": 28,
+      "original_sha256": "21c3e0dc1df3f3a0ffa74b498adbf9ad79cf8050eb07096c04e5a57349b3f038",
+      "native_symbol": "_ifnet_set_hdrlen",
+      "evidence": "bsd/net/kpi_interface.c:1421. 8-bit store with EINVAL for NULL. Member offsets 0xfc/0xe4 (donor/LTO). All 11 consecutive accessors between ifnet_output_raw and ifnet_set_bandwidths agree with the symbol-bearing 24A446 comparison build after accounting for entry BTI and corresponding structure offsets."
+    },
+    {
+      "original": "0xfffffff00a453914",
+      "original_size": 12,
+      "original_sha256": "db83c1859742551a7ef8e182e3f4cd1e49288986f537997efae014ea5b386f05",
+      "native_symbol": "_ifnet_hdrlen",
+      "evidence": "bsd/net/kpi_interface.c:1432. 8-bit load returning zero for NULL. Member offsets 0xfc/0xe4 (donor/LTO). All 11 consecutive accessors between ifnet_output_raw and ifnet_set_bandwidths agree with the symbol-bearing 24A446 comparison build after accounting for entry BTI and corresponding structure offsets."
+    },
+    {
+      "original": "0xfffffff00a453948",
+      "original_size": 56,
+      "original_sha256": "3b35669cbd1657692ace2215c50ae0ce64fdfb9f4329b96b4a117fd27443de82",
+      "native_symbol": "_ifnet_set_baudrate",
+      "evidence": "bsd/net/kpi_interface.c:1455. 64-bit input and output effective and maximum bandwidth stores, then a UINT32_MAX clamp into the legacy 32-bit field. Member offsets 0x468/0x358, 0x458/0x348, 0x470/0x360, 0x460/0x350, 0x108/0xf0 (donor/LTO). All 11 consecutive accessors between ifnet_output_raw and ifnet_set_bandwidths agree with the symbol-bearing 24A446 comparison build after accounting for entry BTI and corresponding structure offsets."
+    },
+    {
+      "original": "0xfffffff00a6f3798",
+      "original_size": 12,
+      "original_sha256": "6971ef8701ef8f27287007b89d290ddcbb01d1db04ba83bd0c2bb22f737c7c11",
+      "native_symbol": "_mbuf_data",
+      "evidence": "bsd/kern/kpi_mbuf.c:83. Reads the mbuf flags then returns its current m_data pointer. First KPI after sysctl_mib_init, two entries before mbuf_len, with the same order in the symbol-bearing RELEASE reference."
+    },
+    {
+      "original": "0xfffffff00a6f39a8",
+      "original_size": 52,
+      "original_sha256": "f7492d62a4b307a95cdfc45d2b842c506afb2852ddf771795edba8038edcb693",
+      "native_symbol": "_mbuf_data_to_physical",
+      "evidence": "bsd/kern/kpi_mbuf.c:157. Takes a data pointer and returns a 64-bit translation or zero on failure as specified in bsd/sys/kpi_mbuf.h. Immediately precedes mbuf_get in both images. The only data-to-physical KPI in this interval, used by IOMbufMemoryCursor."
+    },
+    {
+      "original": "0xfffffff00a6f4c2c",
+      "original_size": 284,
+      "original_sha256": "55b6908d3442d5e87c38296d720fec83fe4521a37986ecda4460053ee4adb355",
+      "native_symbol": "_mbuf_add_drvaux",
+      "evidence": "bsd/kern/kpi_mbuf.c:1294. Checks M_PKTHDR and length, locates tag (0, 9 = KERNEL_TAG_TYPE_DRVAUX), returns EEXIST for a duplicate, allocates length + 16, stores family, subfamily and length, and prepends the tag. Between mbuf_tag_free and mbuf_find_drvaux in both images."
+    }
+  ]
+}

@@ -80,10 +80,11 @@ jobs:
         run: |
           python3 -m pip install capstone==5.0.6
           python3 tests/test_myron_userland_environment.py --device "$RUNNER_TEMP/myron-iphone27/device/myron27"
-      - name: Check patched prelink constant layout before the full build
+      - name: Check network imports and patched prelink layout before the full build
         run: |
           python3 tests/check_myron_prelink_layout.py \
             --device "$RUNNER_TEMP/myron-iphone27/device/myron27" \
+            --xnu "$RUNNER_TEMP/myron-iphone27/references/xnu" \
             --xnuprelink "$RUNNER_TEMP/myron-iphone27/upstream/kits/XnuPrelink"
       - name: Check boot asset fixtures with the production GPU environment
         run: |

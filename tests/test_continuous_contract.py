@@ -2,6 +2,7 @@ import struct
 import ast
 import json
 import sys
+import tempfile
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -158,6 +159,29 @@ class ContractTests(unittest.TestCase):
 
 class NetworkStackTests(unittest.TestCase):
     family = network_stack.NETWORK_FAMILY
+
+    def test_reviewed_imports_require_one_matching_kernel(self):
+        bindings = json.loads(Path(network_stack.__file__).with_name('network-24A446-bindings.json').read_text())
+        rows = bindings['functions']
+        self.assertEqual(len(rows), 18)
+        self.assertEqual(len({r['native_symbol'] for r in rows}), 18)
+        self.assertEqual(len({int(r['original'], 16) for r in rows}), 18)
+        # The short bpfattach wrapper also has an unrelated shape match.
+        self.assertEqual([r['original'] for r in rows if r['native_symbol'] == '_bpfattach'],
+                         ['0xfffffff00a3d6260'])
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Path(tmp) / 'fixture.json'
+            base = dict(inputs=bindings['inputs'], functions=[], data=[], sites=[{'site': 'preserved'}])
+            fixture.write_text(json.dumps(base))
+            network_stack.install_bindings(fixture)
+            self.assertEqual(json.loads(fixture.read_text()), dict(base, functions=rows))
+            for bad in [dict(base, inputs=dict(base['inputs'], kernelcache_sha256='0' * 64)),
+                        dict(base, data=[{'original': rows[0]['original']}]),
+                        dict(base, functions=[dict(rows[0], original='0x1000')])]:
+                fixture.write_text(json.dumps(bad))
+                with self.assertRaises(ValueError):
+                    network_stack.install_bindings(fixture)
+                self.assertEqual(json.loads(fixture.read_text()), bad)
 
     def entry(self, publisher=None):
         return {'CFBundleIdentifier': publisher or self.family, 'IOKitPersonalities': {

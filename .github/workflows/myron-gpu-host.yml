@@ -15,6 +15,7 @@ on:
       - scripts/build-turnip-darwin.py
       - patches/mesa/turnip-darwin-kmd.patch
       - .github/workflows/myron-gpu-host.yml
+      - .github/workflows/myron-gpu-userspace.yml
   workflow_dispatch:
 permissions:
   contents: read

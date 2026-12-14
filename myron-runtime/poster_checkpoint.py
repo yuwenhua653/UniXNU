@@ -81,10 +81,17 @@ def _model(image):
         if not tables['posterMetadata']:
             return dict(result, version='not_stored')
 
+        # Restrict checks to the known, ordinary tables. Do not treat an
+        # unreadable/unknown schema or a failed check as an empty store.
+        known = result['tables_match'] and all(tables.values())
+
         def allow(action, table, column, database, context):
             if context is None and (action == sqlite3.SQLITE_SELECT or
                     (action == sqlite3.SQLITE_READ and database == 'main' and
-                     table == 'posterMetadata' and column in ('key', 'value'))):
+                     ((table == 'posterMetadata' and column in ('key', 'value')) or
+                      (known and table == 'poster' and column == ''))) or
+                    (known and action == sqlite3.SQLITE_PRAGMA and database == 'main' and
+                     table == 'quick_check' and column == '1')):
                 return sqlite3.SQLITE_OK
             return sqlite3.SQLITE_DENY
 
@@ -97,6 +104,21 @@ def _model(image):
             return dict(result, version='unreadable')
         result['version'] = ('missing' if not values else 'duplicate' if len(values) > 1
                              else 'matches_2' if values[0][0] == 1 else 'other')
+        if known:
+            try:
+                # Do not return SQLite diagnostics, which may include row
+                # contents or names. A setup message alone is inconclusive.
+                ok = con.execute('PRAGMA main.quick_check(1)').fetchall() == [('ok',)]
+                result['quick_check'] = 'ok' if ok else 'failed'
+            except sqlite3.Error:
+                result['quick_check'] = 'unavailable'
+                return result
+            if ok:
+                try:
+                    row = con.execute('SELECT 1 FROM main.poster LIMIT 1').fetchone()
+                    result['poster_rows'] = 'present' if row else 'empty'
+                except sqlite3.Error:
+                    result['poster_rows'] = 'unavailable'
         return result
     except (sqlite3.Error, ValueError, OverflowError):
         return {'status': 'schema_unavailable'}
@@ -170,7 +192,7 @@ def checkpoint_info(fs, db, wal, *, journal=False):
     if rolling != struct.unpack_from('>II', header, 24):
         return dict(out, status='bad_header_checksum')
     data = fs.prefix(wal, total)
-    if data is None or len(data[0]) != total or data[0][:32] != header:
+    if data is None or data[1] != total or len(data[0]) != total or data[0][:32] != header:
         return dict(out, status='wal_unavailable')
     buf = memoryview(data[0])
     valid = commit = 0

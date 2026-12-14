@@ -64,8 +64,10 @@ checks the poster, posterMetadata, posterAttributes, posterRoles and
 posterRoleMembership tables and reads version 2 from posterMetadata.
 This marker is separate from SQLite user_version and the numbered
 directories. On an offline checkpoint the collector applies committed WAL
-frames to a bounded memory copy and checks only these known names and
-the version marker. A rollback journal, unreadable file, or oversized
+frames to a bounded memory copy and checks the table names and the
+version marker. If all five are ordinary tables, run quick_check on the
+copy before testing whether poster has any rows. An unavailable, partial
+or damaged model must never be classified as empty. A rollback journal, unreadable file, or oversized
 snapshot prevents this check. The phone database is never opened by SQLite.
 
 The recovery collector can embed myron-runtime/poster_checkpoint.py. Call
@@ -76,6 +78,14 @@ page-one fields only through the last commit. The main header is reported
 separately. A file above the 1 MiB WAL bound is explicitly marked. Neither
 SQL nor row contents are exported. A valid prefix is insufficient to prove
 model health.
+
+A migration can return false and still be followed by the setup message.
+On 24A446 check the return status independently of the error object. Version
+59 checks the directories. Subsequent versions also check a regular file
+before opening and validating the database. The version marker and an
+empty poster table can coexist. An empty table by itself does not prove a
+failure to read file attributes. Confirm that the SQLite probe reached the
+expected file before attributing a migration failure to that path.
 
 Test the default entry on the existing Data volume. Observe the wallpaper
 after unlock and swipe in and out of App Library. Confirm the store stays

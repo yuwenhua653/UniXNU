@@ -42,7 +42,8 @@ class Checkpoint(unittest.TestCase):
                 report = read(wal)
                 self.assertEqual(report['committed_header']['user_version'], 0)
                 self.assertEqual(report['model'], dict(status='checked', tables_match=True,
-                                 missing=[], extra_count=0, version='matches_2'))
+                                 missing=[], extra_count=0, version='matches_2',
+                                 quick_check='ok', poster_rows='empty'))
                 self.assertFalse(read(None)['model']['tables_match'])
                 self.assertNotIn('private', json.dumps(report))
                 con.execute("update posterMetadata set value='private' where key='version'")
@@ -61,6 +62,13 @@ class Checkpoint(unittest.TestCase):
                 pending = read(wal + frame)
                 self.assertEqual(pending['valid_frames'], pending['last_commit'] + 1)
                 self.assertEqual(pending['model'], report['model'])
+                con.execute("insert into poster values ('private_id', 'private_payload')")
+                con.commit()
+                inserted = path.read_bytes()
+                live = read(inserted)
+                self.assertEqual(live['model']['poster_rows'], 'present')
+                self.assertEqual(read(inserted[:-1])['model']['poster_rows'], 'empty')
+                self.assertNotIn('private', json.dumps(live))
                 con.execute('drop table posterRoles')
                 con.execute('create table private_test(k)')
                 con.execute("insert into posterMetadata values('version', '2')")
@@ -93,6 +101,27 @@ class Checkpoint(unittest.TestCase):
             result = cp.checkpoint_info(Files(), db.read_bytes(), None)
             self.assertEqual(result['model']['version'], 'no_table')
             self.assertIn('posterMetadata', result['model']['missing'])
+
+    @unittest.skipUnless(hasattr(sqlite3.Connection, 'deserialize'), 'SQLite deserialize unavailable')
+    def test_corrupt_poster_is_not_reported_as_empty(self):
+        with tempfile.TemporaryDirectory() as d:
+            db = Path(d) / 'broken.db'
+            con = sqlite3.connect(db)
+            try:
+                for name in cp.TABLES:
+                    con.execute(f'create table {name}(key text, value text)')
+                con.execute("insert into posterMetadata values('version','2')")
+                con.commit()
+                root = con.execute("select rootpage from sqlite_master where name='poster'").fetchone()[0]
+                size = con.execute('pragma page_size').fetchone()[0]
+            finally:
+                con.close()
+            data = bytearray(db.read_bytes())
+            data[(root - 1) * size] = 0
+            model = cp.checkpoint_info(Files(), bytes(data), None)['model']
+            self.assertEqual(model['version'], 'matches_2')
+            self.assertIn(model['quick_check'], ('failed', 'unavailable'))
+            self.assertNotIn('poster_rows', model)
 
     def test_phone_index_and_collection_manifest_are_distinct(self):
         tree = {'Collections': {'Collection.wallpaperCollection': 1, 'Collections.plist': 2},
@@ -134,6 +163,11 @@ class Checkpoint(unittest.TestCase):
         damaged = bytearray(wal)
         damaged[25] ^= 1
         self.assertEqual(read(damaged)['status'], 'bad_header_checksum')
+        class Grew(Files):
+            def prefix(self, payload, n):
+                data, total = super().prefix(payload, n)
+                return data, total + int(payload is wal and n > 32)
+        self.assertEqual(cp.checkpoint_info(Grew(), main, wal)['status'], 'wal_unavailable')
         self.assertEqual(read(None)['status'], 'no_wal')
         self.assertEqual(read(b'')['status'], 'empty_wal')
         self.assertEqual(read(wal[:20])['status'], 'short_header')

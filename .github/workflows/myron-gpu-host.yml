@@ -19,11 +19,11 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
-concurrency:
-  group: myron-gpu-host
-  cancel-in-progress: false
 jobs:
   native-source:
+    concurrency:
+      group: myron-gpu-host-linux
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -82,6 +82,9 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
   arm64e-boundaries:
+    concurrency:
+      group: myron-gpu-host-macos
+      cancel-in-progress: false
     runs-on: ${{ endsWith(github.event.head_commit.message, ' (Intel host)') && 'macos-26-intel' || 'macos-26' }}
     timeout-minutes: 10
     steps:

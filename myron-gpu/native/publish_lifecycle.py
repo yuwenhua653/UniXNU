@@ -111,9 +111,36 @@ def patch(text, replace):
     text = replace(text, '''    if(refusal) {
         connection->release();''', '''    if(refusal) {
         discard();''')
+    text = patch_status(text, replace)
     text = patch_views(text, replace)
     text = patch_single_range(text, replace)
     return patch_poll(text, replace)
+
+
+def patch_status(text, replace):
+    # The board publishes one non-recoverable GPU context. A poisoned VM,
+    # submit backend or ring means the same device loss, even if all three
+    # report it. Count it once across every open client. No wait timeout,
+    # allocation refusal or ordinary queue context switch is a suspend.
+    text = replace(text, 'bool AGXDeviceUserClient::mount(bool kernel)', '''
+static NativeAdrenoStatus myron_device_status{};
+static void myron_sample_gpu_status() {
+    // Called only under g.lock. No MMIO and no attempt to reset the device.
+    if(!myron_device_status.faults() &&
+       ((g.vm && g.vm->poisoned()) || (g.submit && g.submit->poisoned()) ||
+        (g.ring && g.ring->poisoned())))myron_device_status.noteFault();
+}
+bool AGXDeviceUserClient::mount(bool kernel)''')
+    text = replace(text, '        const IOReturn scoped=kernel?core->setScope',
+                   '''        const IOReturn counter_status=core->attachStatus(&myron_device_status);
+        const IOReturn scoped=counter_status?counter_status:kernel?core->setScope''')
+    text = replace(text, '''        connection->lockCore();
+        status=connection->view_error_?connection->view_error_:connection->live_?connection->core_->dispatch(method,input,input_size,output,output_size,&g.clock):kIOReturnNotReady;''',
+                   '''        connection->lockCore();
+        if(method==NativeAdrenoMethodGetStatus && connection->live_ && !connection->view_error_)
+            myron_sample_gpu_status();
+        status=connection->view_error_?connection->view_error_:connection->live_?connection->core_->dispatch(method,input,input_size,output,output_size,&g.clock):kIOReturnNotReady;''')
+    return text
 
 
 def patch_views(text, replace):

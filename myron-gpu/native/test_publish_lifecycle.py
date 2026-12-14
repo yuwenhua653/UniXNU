@@ -24,6 +24,11 @@ def check(references, cxx):
         dispatch = body(pub, 'static IOReturn runCore(AGXDeviceUserClient *connection,', 'IOReturn AGXDeviceUserClient::run(')
         close = body(pub, 'IOReturn AGXDeviceUserClient::clientClose()', 'void AGXDeviceUserClient::free()')
         guards = body(pub, '    void lockCore() {', '    bool handoffOnly_=false;')
+        status_header=(root/'source/NativeAdreno/NativeAdrenoStatus.h').read_text()
+        counter=body(status_header,'struct NativeAdrenoStatusCounts {','#endif')
+        attach=body(core,'IOReturn NativeAdrenoUserClient::attachStatus(', 'size_t NativeAdrenoUserClient::inputSize(')
+        sample=body(pub,'static NativeAdrenoStatus myron_device_status', 'bool AGXDeviceUserClient::mount(bool kernel)')
+        assert 'const IOReturn counter_status=core->attachStatus(&myron_device_status);' in pub
         fixture = r'''
 #include <cassert>
 #include <cstdint>
@@ -35,6 +40,7 @@ def check(references, cxx):
 #include <thread>
 #include <atomic>
 #include <functional>
+#include <initializer_list>
 #include "NativeAdrenoABI.h"
 using IOReturn=int;using task_t=void*;
 enum {kIOReturnSuccess=0,kIOReturnBadArgument=1,kIOReturnNotReady=2,kIOReturnBusy=3,
@@ -52,7 +58,10 @@ void IOLockWakeup(Lock *l,void*,bool){assert(holding);l->cv.notify_all();}
 void *current_task(){return (void*)0x2222;}
 void proc_selfname(char *p,size_t n){snprintf(p,n,"backboardd");}
 struct Clock {void*cookie=nullptr;uint64_t(*now_us)(void*)=nullptr;int(*idle)(void*)=nullptr;};
-struct {Lock*lock=&::lock;Clock clock;bool kernel_client=true;bool slots[4]={};unsigned closed=0;} g;
+COUNTER_TYPES
+struct Backend {bool dead=false;bool poisoned()const{assert(holding);return dead;}} vm,submit,ring;
+struct {Backend *vm=&::vm,*submit=&::submit,*ring=&::ring;Lock*lock=&::lock;Clock clock;bool kernel_client=true;bool slots[4]={};unsigned closed=0;} g;
+SAMPLE_STATUS
 struct NativeAdrenoClientRecord {unsigned closes=0,slot=0,peak_mib=0;} record;
 NativeAdrenoClientRecord *clientRecord(const char*){assert(holding);return &record;}
 struct {
@@ -73,6 +82,9 @@ int boot_log_export_put(uint32_t,uint32_t,uint32_t,const void*,uint32_t){return 
 class NativeAdrenoUserClient {
 public:
  struct Entry {uint64_t handle=17;unsigned token=3,mapping_leases=1;bool unreleasable=false;} entry;
+ const NativeAdrenoStatus *status_=nullptr;
+ IOReturn attachStatus(const NativeAdrenoStatus*);
+ IOReturn status(NativeAdrenoAbiStatus*);
  bool open_=true;unsigned dispatches=0,imports=0,frees=0;int closeError=0;void *task=nullptr;
  Entry *find(uint64_t h){return h==entry.handle?&entry:nullptr;}
  IOReturn cpuUnmap(const NativeAdrenoAbiBoCpuUnmap*);
@@ -80,7 +92,8 @@ public:
  IOReturn importBo(const NativeAdrenoAbiBoImport*,void*t,NativeAdrenoAbiBoAllocReply *r){
   assert(holding);++imports;task=t;r->handle=23;return 0;
  }
- IOReturn dispatch(unsigned m,const void *input,size_t,void*,size_t,const Clock*){
+ IOReturn dispatch(unsigned m,const void *input,size_t,void*output,size_t,const Clock*){
+  if(m==NativeAdrenoMethodGetStatus) {assert(holding);return status(static_cast<NativeAdrenoAbiStatus*>(output));}
   if(m==NativeAdrenoMethodWaitFence) {
    assert(holding && static_cast<const NativeAdrenoAbiWaitFence*>(input)->timeout_ns==0);
    ++pollCount;return mockTime>=readyAt?kIOReturnSuccess:kIOReturnTimeout;
@@ -90,6 +103,7 @@ public:
  uint64_t windowPeak(){return 4096;}
  IOReturn releaseAll(const Clock*,uint32_t){assert(holding);if(!closeError)entry.mapping_leases=0;return closeError;}
 };
+CORE_STATUS
 CORE_UNMAP
 struct AGXDeviceUserClient {
  struct Stats{uint32_t cpu=0;} counters,*view_stats_=&counters;
@@ -125,6 +139,28 @@ int main(){
  assert(wait(25000,30)==kIOReturnTimeout && pollCount==2 && mockTime==25 && !idleCount);
  assert(wait(2500000,5000)==kIOReturnTimeout && mockTime==3100 && idleCount==3 && pauseCount==1);
  assert(myron_gpu_short_polls[0]==4 && myron_gpu_short_polls[1]==1);
+ {
+  AGXDeviceUserClient a,b;
+  NativeAdrenoAbiStatus reply{};
+  auto readStatus=[&](AGXDeviceUserClient &client) {
+   return client.run(NativeAdrenoMethodGetStatus,nullptr,0,&reply,sizeof reply);
+  };
+  assert(readStatus(a)==kIOReturnUnsupported); // unattached core still reports unsupported
+  assert(!a.storage.attachStatus(&myron_device_status) && !b.storage.attachStatus(&myron_device_status));
+  assert(!readStatus(a) && reply.faults==0 && reply.suspends==0); // all timeout cases above
+  for(auto *backend:{&vm,&submit,&ring}) {
+   myron_device_status=NativeAdrenoStatus{};
+   backend->dead=true;
+   assert(!readStatus(a) && reply.faults==1 && !reply.suspends);
+   assert(!readStatus(b) && reply.faults==1 && !reply.suspends);
+   backend->dead=false;
+  }
+  ring.dead=vm.dead=submit.dead=true;
+  assert(!readStatus(b) && reply.faults==1);
+  ring.dead=vm.dead=submit.dead=false;
+  assert(!readStatus(a) && reply.faults==1);
+  puts("PASS: attached GetStatus, timeouts, VM/submit/ring poison, monotonic shared context loss");
+ }
  g.clock={};
  puts("PASS: real GPU dispatch, zero timeout, one short recheck, subsequent sleeps, no lock during wait");
  assert(!c.run(NativeAdrenoMethodBoCpuMap,nullptr,0,nullptr,0) && c.counters.cpu==1);
@@ -182,6 +218,7 @@ int main(){
 }
 '''
         fixture = fixture.replace('CORE_UNMAP', unmap).replace('GUARDS', guards).replace('DISPATCH', dispatch).replace('METHODS', methods).replace('CLOSE', close)
+        fixture=fixture.replace('COUNTER_TYPES',counter).replace('SAMPLE_STATUS',sample).replace('CORE_STATUS',attach)
         path=root/'lifecycle.cpp';path.write_text(fixture)
         subprocess.run([cxx,'-std=c++17','-Wall','-Wextra','-Werror','-pthread','-fsanitize=undefined',
                         '-I',root/'source/NativeAdreno',path,'-o',root/'lifecycle'],check=True)

@@ -82,3 +82,14 @@ after unlock and swipe in and out of App Library. Confirm the store stays
 open, check which phone manifests and image layers are requested, and
 compare the handoff counters on the same boot. No device result has been
 recorded yet for these changes.
+
+## GPU status during the same boot
+
+The #233 log contains 1,672 GetStatus calls, all unsupported. Turnip
+accepts that result when no counters are attached. The myron publisher
+now attaches the existing ABI counters to every admitted client. The
+single non-recoverable VM, submit engine and ring share a monotonic
+device-loss indication. The first poisoned state observed during a
+status query counts once. Timeouts do not count. No hardware suspend
+or recovery events have been wired yet. This does not diagnose the cause
+of an individual failed surface mapping or App Library flash.

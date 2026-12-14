@@ -24,6 +24,11 @@ if any(v is not None for v in owner_values):
   parser.error('Device inputs require --desktop --original-root and one capture/history input plus all key/anchor options')
 if options.original_root and not options.desktop:parser.error('--original-root requires --desktop')
 here=Path(__file__).resolve().parent;root=Path(os.environ['RUNNER_TEMP'])/'myron-iphone27';root.mkdir(parents=True,exist_ok=True)
+if os.environ.get('MYRON_METAL_ARTIFACT') and not options.source_only:
+ sys.path.insert(0,str(here/'myron-gpu'))
+ from metal_source_binding import check_current
+ check_current(json.loads((here/'myron-gpu/metal-addon-contract.json').read_bytes())['component'], here)
+ sys.path.pop(0)
 TOUCH_SOURCES = ('board.patch', 'touch_build.py', 'MyronDigitizer.cpp', 'MyronTouchStart.cpp', 'MyronTouchBoard.h', 'MyronTouchPower.h',
                  'MyronPowerKey.h', 'MyronPowerHardware.h', 'MyronSE19Bus.h', 'MyronFirmwareTouch.h', 'MyronFT3683.c', 'MyronFT3683.h', 'fts_myron_frame.h',
                  'iphone12-1-hid-24A446.json', 'test_touch.c')
@@ -407,6 +412,8 @@ def fetch(item):
  return item['path']
 # Fetch the parent first, then only the selected components; no unrelated GPU submodules.
 fetch(snapshot['upstream'])
+if not options.userland:
+ run([sys.executable,here/'tests/test_myron_n104_adt.py','--device',root/'device/myron27','--upstream',root/'upstream'])
 if options.userland:
  import shutil
  d=root/'device/myron27';u=root/'upstream'

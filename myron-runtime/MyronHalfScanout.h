@@ -9,6 +9,13 @@ static inline uint32_t myron_half_pixel(uint64_t p,const uint8_t *table) {
     return 0xff000000u | (uint32_t(table[uint16_t(p)])<<16) |
            (uint32_t(table[uint16_t(p>>16)])<<8) | table[uint16_t(p>>32)];
 }
+static inline uint64_t myron_half_pair(uint64_t a,uint64_t b,const uint8_t *table) {
+    // Build both packed pixels together, sharing a single opaque-alpha mask.
+    return 0xff000000ff000000ULL |
+           uint64_t(table[uint16_t(a>>32)]) | (uint64_t(table[uint16_t(a>>16)])<<8) |
+           (uint64_t(table[uint16_t(a)])<<16) | (uint64_t(table[uint16_t(b>>32)])<<32) |
+           (uint64_t(table[uint16_t(b>>16)])<<40) | (uint64_t(table[uint16_t(b)])<<48);
+}
 static inline uint64_t myron_half_load(const uint8_t *p) {
     uint64_t value;__builtin_memcpy(&value,p,sizeof(value));return value;
 }
@@ -28,7 +35,9 @@ static inline bool myron_half_rows(volatile void *dst,uint64_t dstLength,uint64_
     for(uint32_t y=0;y<height;++y) {
         const uint8_t *in=static_cast<const uint8_t *>(src)+srcStride*y;
         volatile uint8_t *row=static_cast<volatile uint8_t *>(dst)+dstStride*y;
-        uint32_t x=0;
+        // Each row restarts from its own stride. Advancing two cursors lets
+        // arm64e use a paired load and post-indexed store for adjacent pixels.
+        uint32_t remaining=width;
         // Two adjacent pixels per naturally aligned 64-bit store. The mapping
         // is GOP RAM (write-combined or device fallback), never panel registers.
         if(!(uintptr_t(row)&7)) {
@@ -41,12 +50,11 @@ static inline bool myron_half_rows(volatile void *dst,uint64_t dstLength,uint64_
                 // A run may span several groups. The RGB key cannot equal the
                 // initial sentinel since it uses only the low 48 bits.
                 uint64_t previousRGB=~uint64_t(0), previousPair=0;
-                for(;width-x>=4;x+=4) {
-                    const uint8_t *group=in+uint64_t(x)*8;
-                    const uint64_t a=myron_half_load(group);
-                    const uint64_t b=myron_half_load(group+8);
-                    const uint64_t c=myron_half_load(group+16);
-                    const uint64_t d=myron_half_load(group+24);
+                for(;remaining>=4;remaining-=4,in+=32) {
+                    const uint64_t a=myron_half_load(in);
+                    const uint64_t b=myron_half_load(in+8);
+                    const uint64_t c=myron_half_load(in+16);
+                    const uint64_t d=myron_half_load(in+24);
                     // Alpha is forced opaque. A solid four-pixel run needs only
                     // one RGB conversion even if its source alpha varies.
                     if(!(((a^b)|(a^c)|(a^d)) & myron_half_rgb_mask)) {
@@ -56,22 +64,21 @@ static inline bool myron_half_rows(volatile void *dst,uint64_t dstLength,uint64_
                             previousPair=pixel|(pixel<<32);
                             previousRGB=rgb;
                         }
-                        out[x/2]=previousPair;
-                        out[x/2+1]=previousPair;
+                        *out++=previousPair;
+                        *out++=previousPair;
                     } else {
-                        out[x/2]=uint64_t(myron_half_pixel(a,table))|(uint64_t(myron_half_pixel(b,table))<<32);
-                        out[x/2+1]=uint64_t(myron_half_pixel(c,table))|(uint64_t(myron_half_pixel(d,table))<<32);
+                        *out++=myron_half_pair(a,b,table);
+                        *out++=myron_half_pair(c,d,table);
                     }
                 }
             }
-            for(;width-x>=2;x+=2) {
-                uint64_t lo=myron_half_pixel(myron_half_load(in+uint64_t(x)*8),table);
-                uint64_t hi=myron_half_pixel(myron_half_load(in+uint64_t(x+1)*8),table);
-                out[x/2]=lo|(hi<<32);
+            for(;remaining>=2;remaining-=2,in+=16) {
+                *out++=myron_half_pair(myron_half_load(in),myron_half_load(in+8),table);
             }
+            row=reinterpret_cast<volatile uint8_t *>(out);
         }
         volatile uint32_t *out=reinterpret_cast<volatile uint32_t *>(row);
-        for(;x<width;++x)out[x]=myron_half_pixel(myron_half_load(in+uint64_t(x)*8),table);
+        for(;remaining;--remaining,in+=8)*out++=myron_half_pixel(myron_half_load(in),table);
     }
     return true;
 }

@@ -16,6 +16,16 @@ def main():
         added = "\n".join(line[1:] for line in patch.splitlines() if line.startswith("+"))
         helper = added[added.index("static __attribute__((noinline)) void"):]
         (root / "query.h").write_text(helper[:helper.index("\n#endif")] + "\n")
+        # Exercise the production eligibility, fixed-field packing and post-copy guards.
+        def extract(name, begin, end="\n#endif"):
+            block = added[added.index(begin):]
+            (root / name).write_text(block[:block.index(end)] + "\n")
+        extract("request.h", "const uint32_t myron_requested = alp->commonattr;")
+        extract("capacity.h", "ab.myron_dir_requested = ab.myron_dir_requested &&")
+        extract("pack.h", "uint32_t protection = vap->va_dataprotect_class;", "ATTR_PACK4((*abp), protection);")
+        extract("complete.h", "if (!is_bulk && !error && uio_isuserspace(auio)")
+        assert added.count("ATTR_PACK4((*abp), protection);") == 1
+        assert "vap->va_dataprotect_class =" not in added
         io_patch = (options.device / "patches/xnu/myron-poster-io.patch").read_text()
         additions = "\n".join(line[1:] for line in io_patch.splitlines() if line.startswith("+"))
         io_helper = additions[additions.index("static __attribute__((noinline)) void"):]
@@ -56,7 +66,21 @@ struct proc { char p_name[33]; };
 typedef struct proc *vfs_context_t;
 typedef struct proc *proc_t;
 struct componentname { const char *cn_nameptr; int cn_namelen,cn_flags; };
-struct vnode_attr { unsigned active,va_dataprotect_class; };
+struct vnode_attr { unsigned active,va_dataprotect_class,supported; };
+#define VATTR_IS_SUPPORTED(v,field) ((v)->supported)
+#define MYRON_EARLY_PROGRESS 1
+enum { MNT_RDONLY=1, MNT_CPROTECT=128, PROTECTION_CLASS_DIR_NONE=0, PROTECTION_CLASS_D=4 };
+typedef int uio_t;
+static int uio_isuserspace(uio_t u) { return u; }
+static uint64_t mount_flags;
+static uint64_t vfs_flags(mount_t m) { assert(m); return mount_flags; }
+static const char *boot_value;
+static int PE_parse_boot_arg_str(const char *key, char *v, int n) {
+ assert(!strcmp(key, "myron-poster-dir-class") && n > 2);
+ if (!boot_value) return 0;
+ snprintf(v,(size_t)n,"%s",boot_value);
+ return 1;
+}
 #define VATTR_IS_ACTIVE(v,field) ((v)->active)
 #ifndef EJUSTRETURN
 #define EJUSTRETURN 5002
@@ -88,6 +112,112 @@ static const char *kernel_strnstr(const char *s,const char *needle,size_t cap) {
 #undef strstr
 #undef strnstr
 #define BASE "/private/var/mobile/Containers/Data/Application/01234567-89ab-cdef-0123-456789abcdef/Library/Application Support/PRBPosterExtensionDataStore/"
+// Mock only the native reply envelope. Use XNU hook code for all Myron decisions.
+struct envelope {
+ int bulk,kind,user,active,supported,return_valid,pack_invalid,capacity,room,error;
+ unsigned requested,valid,native;
+};
+static unsigned query(vfs_context_t ctx, vnode_t vp, struct envelope e) {
+ struct mask { unsigned commonattr; } al={e.requested}, *alp=&al;
+ char buf[12];
+ struct mock_buf {
+  unsigned myron_useraccess;
+  bool myron_dir_requested;
+  struct myron_dir_reply myron_dir;
+  struct mask actual,valid;
+  int allocated;
+  char *base,*fixedcursor;
+ } ab={.actual={e.valid},.valid={e.valid},.allocated=12,.base=buf,
+       .fixedcursor=buf+12-e.room}, *abp=&ab;
+ struct vnode_attr va={(unsigned)e.active,e.native,(unsigned)e.supported}, *vap=&va;
+ int is_bulk=e.bulk,vtype=e.kind,auio=e.user,buf_size=e.capacity;
+ int return_valid=e.return_valid,pack_invalid=e.pack_invalid,error=e.error;
+ size_t copy_size=(size_t)(buf_size<12 ? buf_size : 12);
+ #include "request.h"
+ // As in vfs_attr_pack_internal, an invalid placeholder can appear supported.
+ if (return_valid && pack_invalid && !va.supported) va.supported=va.active;
+ #include "capacity.h"
+ unsigned packed=e.native;
+ if ((alp->commonattr & ATTR_CMN_DATA_PROTECT_FLAGS) && VATTR_IS_SUPPORTED(vap,va_dataprotect_class)) {
+  #include "pack.h"
+  if (e.room>=4) packed=protection;
+ }
+ if (error) packed=e.native; // no successful copyout
+ #include "complete.h"
+ assert(va.va_dataprotect_class==e.native && error==e.error);
+ return packed;
+}
+
+static void test_replies(void) {
+ const unsigned field=ATTR_CMN_DATA_PROTECT_FLAGS;
+ const struct envelope ok={0,VDIR,1,1,1,1,0,12,4,0,field,field,0};
+ struct vfsstatfs m={"apfs","/private/var"};
+ struct vnode v={VDIR,"59",BASE "59",&m};
+ struct proc p={"PosterBoard"};
+ boot_value="1";
+ #define SKIP(member,arg) do { struct envelope e=ok; e.member=(arg); assert(query(&p,&v,e)==0); } while(0)
+ SKIP(bulk,1); SKIP(user,0); SKIP(kind,VREG); SKIP(active,0);
+ SKIP(supported,0); SKIP(requested,ATTR_CMN_USERACCESS); SKIP(capacity,11);
+ SKIP(room,3); SKIP(error,EFAULT);
+ #undef SKIP
+ struct envelope invalid=ok;
+ invalid.pack_invalid=1;
+ invalid.valid=0;
+ assert(query(&p,&v,invalid)==0);
+ invalid.supported=0;
+ assert(query(&p,&v,invalid)==0);
+ invalid.valid=field;
+ assert(query(&p,&v,invalid)==0);
+ assert(query(NULL,&v,ok)==0 && query(&p,NULL,ok)==0);
+ strcpy(p.p_name,"PosterBoardHelper"); assert(query(&p,&v,ok)==0);
+ strcpy(p.p_name,"SpringBoard"); assert(query(&p,&v,ok)==0);
+ strcpy(p.p_name,"PosterBoard"); v.kind=VREG; assert(query(&p,&v,ok)==0);
+ v.kind=VDIR; v.mount=NULL; assert(query(&p,&v,ok)==0);
+ v.mount=&m; m.f_mntonname="/"; assert(query(&p,&v,ok)==0);
+ m.f_mntonname="/private/var/"; assert(query(&p,&v,ok)==0);
+ m.f_mntonname="/private/var"; m.f_fstypename="hfs"; assert(query(&p,&v,ok)==0);
+ m.f_fstypename="apfs";
+ const char *bad[]={NULL,BASE "0",BASE "01",BASE "59/",BASE "59/X",BASE "59/Extensions/A",
+    BASE "59/Database.sqlite3",BASE "59/GalleryCache2",BASE "4294967296",
+    "/var/mobile/Containers/Data/Application/01234567-89ab-cdef-0123-456789abcdez/Library/Application Support/PRBPosterExtensionDataStore/59",
+    "/private/var/mobile/Library/Application Support/PRBPosterExtensionDataStore/59"};
+ for (unsigned i=0;i<sizeof(bad)/sizeof(*bad);++i) {
+  v.path=bad[i]; assert(query(&p,&v,ok)==0);
+ }
+ for (unsigned i=0;i<PosterRoles;++i) assert(!poster_directory_reply[i].state);
+ char out[4096]={0}; size_t n=0;
+ v.path=BASE "59";
+ // Protected and read-only mounts are observed, never translated.
+ mount_flags=MNT_CPROTECT; assert(query(&p,&v,ok)==0);
+ mount_flags=MNT_RDONLY; assert(query(&p,&v,ok)==0);
+ mount_flags=MNT_CPROTECT|MNT_RDONLY; assert(query(&p,&v,ok)==0);
+ mount_flags=0; v.path=BASE "59/Extensions"; boot_value=NULL;
+ assert(query(&p,&v,ok)==0);
+ const char *off[]={"0","2","-1","","1x","10","11111111111111"};
+ for (unsigned i=0;i<sizeof(off)/sizeof(*off);++i) {
+  boot_value=off[i]; assert(query(&p,&v,ok)==0);
+ }
+ boot_value="1"; v.path=BASE "59/GalleryCache";
+ assert(query(&p,&v,ok)==4);
+ myron_log_poster_attrs(out,sizeof(out),&n);
+ assert(strstr(out,"directory version reply]\nstore_version=59\nnative_class=0\neffective_class=0\nmnt_cprotect=1\nmnt_readonly=0\ndir_class_opt_in=1\n"));
+ assert(strstr(out,"directory Extensions reply]\nstore_version=59\nnative_class=0\neffective_class=0\nmnt_cprotect=0\nmnt_readonly=0\ndir_class_opt_in=0\n"));
+ assert(strstr(out,"directory GalleryCache reply]\nstore_version=59\nnative_class=0\neffective_class=4\nmnt_cprotect=0\nmnt_readonly=0\ndir_class_opt_in=1\n"));
+ assert(!strstr(out,"01234567") && !strstr(out,"/var") && !strstr(out,"PRBPoster"));
+ // Further replies keep working after the observation slots have filled.
+ const char *good[]={BASE "59",BASE "59/Extensions",BASE "59/GalleryCache",&(BASE "59")[8]};
+ for (unsigned i=0;i<sizeof(good)/sizeof(*good);++i) {
+  v.path=good[i]; assert(query(&p,&v,ok)==4);
+  struct envelope legacy=ok; legacy.return_valid=0; assert(query(&p,&v,legacy)==4);
+  struct envelope valid=ok; valid.pack_invalid=1; assert(query(&p,&v,valid)==4);
+  const unsigned classes[]={1,2,3,4,5,6,7,8,0xffffffffu};
+  for (unsigned j=0;j<sizeof(classes)/sizeof(*classes);++j) {
+   struct envelope unchanged=ok; unchanged.native=classes[j];
+   assert(query(&p,&v,unchanged)==unchanged.native);
+  }
+ }
+ assert(poster_directory_reply[0].cprotect==1 && !poster_directory_reply[1].opt_in);
+}
 int main(void) {
  char out[4096] = {0};
  size_t n=0;
@@ -133,6 +263,7 @@ int main(void) {
  assert(strstr(out,"[PosterBoard directory Extensions useraccess]\nstore_version=59\ngetattr_errno=13\nattribute_returned=0\n["));
  assert(strstr(out,"[PosterBoard directory GalleryCache protection]\nstore_version=60\ngetattr_errno=0\nattribute_returned=1\nprotection_class=3\n"));
  assert(!strstr(out,"01234567") && !strstr(out,"protection_class=4"));
+ test_replies();
  static const char native_db[]="PBFPosterExtensionDataStoreSQLiteDatabase.sqlite3";
  struct componentname db_name={native_db,(int)sizeof(native_db)-1,ISLASTCN};
  struct componentname gallery={"GalleryCache",12,ISLASTCN};
@@ -184,6 +315,35 @@ int main(void) {
  assert(strstr(out,"kind=store_db op=compound_create ok=1 failures=2 errno=13 class_requested=1 class=3"));
  assert(strstr(out,"poster_class directory=version version=59 set_class=4 set_errno=0 get_errno=0 returned=1 read_class=0"));
  assert(!strstr(out,"test.sqlite") && !strstr(out,"Blue Light") && !strstr(out,"01234567"));
+ // Database probes, attributes and the failed mkdir above do not count as directory lookups.
+ assert(!strstr(out,"poster_lookup "));
+ mount.f_mntonname="/private/var";
+ strcpy(proc.p_name,"PosterBoard");
+ struct vnode store_root={VDIR,"PRBPosterExtensionDataStore",
+    "/private/var/mobile/Containers/Data/Application/01234567-89ab-cdef-0123-456789abcdef/Library/Application Support/PRBPosterExtensionDataStore",&mount};
+ struct componentname ver59={"59",2,ISLASTCN}, ver61={"61",2,ISLASTCN};
+ struct componentname ver57={"57",2,ISLASTCN}, missing={"782394",6,ISLASTCN};
+ struct componentname ext={"Extensions",10,ISLASTCN};
+ myron_poster_discovery(&proc,&store_root,&ver59,false,0);
+ myron_poster_discovery(&proc,&store_root,&ver61,false,0);
+ myron_poster_discovery(&proc,&store_root,&ver57,false,0);
+ myron_poster_discovery(&proc,&store_root,&missing,false,ENOENT);
+ myron_poster_discovery(&proc,&store_root,&missing,false,EACCES);
+ myron_poster_discovery(&proc,&dir,&ext,false,0);
+ myron_poster_discovery(&proc,&dir,&ext,false,ENOENT);
+ myron_poster_discovery(&proc,&dir,&ext,false,ENOENT);
+ myron_poster_discovery(&proc,&dir,&gallery,false,ENOENT);
+ myron_poster_discovery(&proc,&dir,&gallery,false,EJUSTRETURN);
+ n=0;myron_log_poster_io(out,sizeof(out),&n);
+ assert(strstr(out,"poster_fs kind=store_directory op=lookup ok=4 failures=4 errno=2 "));
+ assert(strstr(out,"poster_fs kind=store_directory op=lookup_error ok=0 failures=1 errno=13 "));
+ assert(strstr(out,"poster_lookup directory=version ok=3 enoent=1 ok_min=57 ok_max=61\n"));
+ assert(strstr(out,"poster_lookup directory=Extensions ok=1 enoent=2 ok_min=59 ok_max=59\n"));
+ assert(strstr(out,"poster_lookup directory=GalleryCache ok=0 enoent=1 ok_min=0 ok_max=0\n"));
+ myron_poster_discovery(&proc,&dir,&gallery,false,0);
+ n=0;myron_log_poster_io(out,sizeof(out),&n);
+ assert(strstr(out,"poster_lookup directory=GalleryCache ok=1 enoent=1 ok_min=59 ok_max=59\n"));
+ assert(!strstr(out,"782394") && !strstr(out,"01234567") && !strstr(out,"PRBPoster") && !strstr(out,"/private/var"));
  return 0;
 }
 ''')

@@ -1,0 +1,55 @@
+diff --git a/src/freedreno/vulkan/tu_knl_darwin.cc b/src/freedreno/vulkan/tu_knl_darwin.cc
+index a9a5ccb..9813a40 100644
+--- a/src/freedreno/vulkan/tu_knl_darwin.cc
++++ b/src/freedreno/vulkan/tu_knl_darwin.cc
+@@ -181,8 +181,11 @@ dw_wait_fence_raw(struct tu_device *dev, uint32_t fence, uint64_t abs_timeout_ns
+    for (;;) {
+       uint64_t now = os_time_get_nano();
+       uint64_t slice = 1000000; /* 1 ms */
+-      if (abs_timeout_ns != UINT64_MAX && abs_timeout_ns <= now)
+-         slice = 0;
++      if (abs_timeout_ns != UINT64_MAX) {
++         const uint64_t remaining = abs_timeout_ns > now ? abs_timeout_ns - now : 0;
++         if (remaining < slice)
++            slice = remaining;
++      }
+       NativeAdrenoAbiWaitFence req = {.fence = fence, .timeout_ns = slice};
+       kern_return_t kr = dw_call(NativeAdrenoMethodWaitFence, &req, sizeof(req), NULL, 0);
+       if (kr == KERN_SUCCESS)
+@@ -767,19 +770,27 @@ vk_darwin_sync_wait_many(struct vk_device *_device, uint32_t wait_count,
+    if (wait_flags & VK_SYNC_WAIT_PENDING)
+       return VK_SUCCESS;
+ 
+-   if (wait_flags & VK_SYNC_WAIT_ANY) {
+-      /* Poll every sync in turn until one is done or the deadline passes. */
++   if ((wait_flags & VK_SYNC_WAIT_ANY) && wait_count > 1) {
++      /* One probe per sync and pass. darwin_sync_wait already polls a
++       * DARWIN_SYNC_FENCE and performs retirement on success. A single
++       * object uses the normal blocking path below, with its deadline. */
+       for (;;) {
+          for (uint32_t i = 0; i < wait_count; i++) {
+             struct vk_darwin_sync *s = container_of(waits[i].sync, struct vk_darwin_sync, vk);
+-            if (darwin_sync_wait(device, s, 0) == VK_SUCCESS ||
+-                (s->state == DARWIN_SYNC_FENCE &&
+-                 dw_wait_fence_locked_free(device, s->fence, 0) == VK_SUCCESS))
+-               return VK_SUCCESS;
++            const VkResult result = darwin_sync_wait(device, s, 0);
++            if (result != VK_TIMEOUT)
++               return result;
+          }
+-         if (abs_timeout_ns != UINT64_MAX && os_time_get_nano() >= abs_timeout_ns)
+-            return VK_TIMEOUT;
+-         usleep(200);
++         unsigned delay_us = 200;
++         if (abs_timeout_ns != UINT64_MAX) {
++            const uint64_t now = os_time_get_nano();
++            if (now >= abs_timeout_ns)
++               return VK_TIMEOUT;
++            const uint64_t remaining = abs_timeout_ns - now;
++            if (remaining < 200000)
++               delay_us = (unsigned)((remaining + 999) / 1000);
++         }
++         usleep(delay_us);
+       }
+    }
+ 

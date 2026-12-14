@@ -31,7 +31,7 @@ def pipeline_refusal_context(text):
     # message named attachment 1 but omitted its actual format and write mask;
     # the optional pipeline journal is absent on this installation. Keep the
     # context bounded and only construct it on a failed pipeline creation.
-    return replace(text,
+    text = replace(text,
         'NSString *why=[NSString stringWithFormat:@"%@ | frag %@ linked %lu stitched %u/%u compiler %s",lastError(),d.fragmentFunction.name,',
         'NSMutableString *colors=[NSMutableString stringWithFormat:@"samples=%lu raster=%d",(unsigned long)d.rasterSampleCount,(int)d.rasterizationEnabled];\n'
         '  for(unsigned i=0;i<8;i++){\n'
@@ -44,6 +44,52 @@ def pipeline_refusal_context(text):
         '  }\n'
         '  NSString *descriptor=colors.length>512?[colors substringToIndex:512]:colors;\n'
         '  NSString *why=[NSString stringWithFormat:@"%@ | desc %@ | frag %@ linked %lu stitched %u/%u compiler %s",lastError(),descriptor,d.fragmentFunction.name,')
+    # Snapshot only the first matching backboardd refusal, before the actual
+    # bridge descriptor is freed. This is caller metadata, not proof of AIR
+    # bindings. Never read constant bytes, names, or journal contents.
+    tag = 'struct NBRenderDescriptor : NmbRenderPipelineDescriptor'
+    text = replace(text, tag, r'''static bool myronClaimColor2(const char *process,const char *error,const char *name) {
+ if(!process || strcmp(process,"backboardd") || !name || strcmp(name,"path_blit_frag_lph") ||
+    !error || !strstr(error,"InvalidDescriptor(ColorAttachment { index: 2, metal: NilWithError })"))return false;
+ static unsigned claimed;
+ return !__atomic_exchange_n(&claimed,1u,__ATOMIC_RELAXED);
+}
+template<class ReadIndex> static void myronColor2Text(char (&out)[256],const NmbRenderPipelineDescriptor &p,
+ bool sourceMatches,bool snapshot,size_t indexed,size_t named,ReadIndex readIndex) {
+ // The numeric index and Metal type of at most eight supplied indexed constants.
+ // No shader/library content, pointers, named keys, or values enter the payload.
+ int n=snprintf(out,sizeof out," | c2diag fmt=%llu/%llu/%llu srcmatch=%d snap=%d idx=%zu named=%zu",
+  (unsigned long long)p.colors[0].format,(unsigned long long)p.colors[1].format,(unsigned long long)p.colors[2].format,
+  (int)sourceMatches,(int)snapshot,indexed,named);
+ if(n<0 || (size_t)n>=sizeof out){out[0]=0;return;}
+ for(size_t i=0;i<indexed && i<8;i++) {
+  size_t index=0,type=0;readIndex(i,index,type);
+  char item[48];int len=snprintf(item,sizeof item," %zu:%zu",index,type);
+  if(len<0 || (size_t)len>=sizeof item || (size_t)(n+len)>=sizeof out)break;
+  memcpy(out+n,item,(size_t)len+1);n+=len;
+ }
+}
+static NSString *myronColor2Evidence(MTLRenderPipelineDescriptor *d,const NmbRenderPipelineDescriptor &p) {
+ NBFunction *f=(NBFunction *)d.fragmentFunction;
+ if(!p.fragment || ![(id)f isKindOfClass:[NBFunction class]] || f.handle!=p.fragment ||
+    !myronClaimColor2(getprogname(),nmb_last_error(),f.name.UTF8String))return nil;
+ // Same immutable copy and accessors that passed the ABI checks at specialization.
+ MTLFunctionConstantValues *snapshot=f.constantValues;
+ NSArray *indexed=[snapshot newIndexedConstantArray],*named=[snapshot newNamedConstantArray];
+ char text[256];
+ myronColor2Text(text,p,[f.sourceName isEqualToString:f.name],snapshot!=nil,indexed.count,named.count,
+  [&](size_t i,size_t &index,size_t &type){
+   id<NBOriginalConstantValue> v=indexed[i];index=v.index;type=v.dataType;
+  });
+ return [NSString stringWithUTF8String:text];
+}
+''' + tag)
+    anchor = 'if(handle && reflection && wantsReflection(options))*reflection=(MTLRenderPipelineReflection *)renderReflection(p);\n delete p;'
+    text = replace(text, anchor, anchor.replace('delete p;',
+        'NSString *myronEvidence=(!handle && error)?myronColor2Evidence(d,*p):nil;\n delete p;'))
+    anchor = 'if(error)*error=nbError([@"render pipeline: " stringByAppendingString:why]);'
+    return replace(text, anchor,
+        'if(error && myronEvidence)why=[why stringByAppendingString:myronEvidence];\n  ' + anchor)
 
 
 def fetch(path, pin):
@@ -94,12 +140,19 @@ def prepare(refs, native_refs, out, download=False):
     copy(ROOT/heap_patch, heap_patch)
     compiler_inputs = out/'scripts/data/adreno-compiler-inputs.json'
     compiler_pins = json.loads(compiler_inputs.read_text())
-    compiler_pins['patches'].append(heap_patch)
+    wait_patch = 'myron-gpu/patches/0005-turnip-myron-fence-deadline.patch'
+    copy(ROOT/wait_patch, wait_patch)
+    compiler_pins['patches'].extend([heap_patch, wait_patch])
     compiler_inputs.write_text(json.dumps(compiler_pins, indent=2)+'\n')
     copy(ROOT/'myron-gpu/native/userspace_contract.py', 'myron-gpu/native/userspace_contract.py')
     # The upstream recipes record the actual component commit through git.
     subprocess.run(['git', 'clone', '-q', '--no-hardlinks', str(refs/'AdrenoMetal'),
                     str(out/'drivers/AdrenoMetal')], check=True)
+    # Backport the render-server scheduling and callback changes onto this
+    # ABI. Apply to the clone only. Refuse stale offsets or a missing hunk.
+    frontend_patch = ROOT/'myron-gpu/patches/0004-adrenometal-myron-compositor.patch'
+    subprocess.run(['git', '-C', out/'drivers/AdrenoMetal', 'apply', '--check', frontend_patch], check=True)
+    subprocess.run(['git', '-C', out/'drivers/AdrenoMetal', 'apply', frontend_patch], check=True)
     for name in ('NativeAdreno', 'AdrenoPM4'):
         prefix = 'drivers/NativeAdreno' if name == 'NativeAdreno' else 'kits/AdrenoPM4'
         for source in (native_refs/name).iterdir():
@@ -124,12 +177,19 @@ print('PASS: iOS27 Metal frontend syntax and header closure', flush=True)
 BRIDGE_TARGET = args.target''')
     recipe.write_text(text)
     bridge = out/'scripts/build-adreno-metal-bridge.py'
-    text = replace(bridge.read_text(), "'0064-copies-leave-unreachable-pages-alone.patch']]",
-                   "'0064-copies-leave-unreachable-pages-alone.patch',\n"
-                   "    '0001-metal2vulkan-ios-host-pages.patch']]")
+    runtime_patches = ['0001-metal2vulkan-ios-host-pages.patch',
+                       '0003-metal2vulkan-myron-workers.patch']
+    for name in runtime_patches:
+        copy(ROOT/'myron-gpu/patches'/name, 'drivers/AdrenoMetal/bridge/patches/'+name)
+    tail = "'0064-copies-leave-unreachable-pages-alone.patch'"
+    text = replace(bridge.read_text(), tail + ']]',
+                   tail + ',\n    ' + ',\n    '.join(map(repr, runtime_patches)) + ']]')
+    # The pinned component stays the same but its bridge now has local
+    # changes. A prebuilt must also match the actual Rust implementation.
+    marker = "'bridge': ROOT / 'drivers/AdrenoMetal/bridge/NativeMetalBridge.rs',"
+    text = replace(text, marker, marker + "\n                    "
+                   "'objects': ROOT / 'drivers/AdrenoMetal/bridge/NativeMetalObjects.rs',")
     bridge.write_text(text)
-    copy(ROOT/'myron-gpu/patches/0001-metal2vulkan-ios-host-pages.patch',
-         'drivers/AdrenoMetal/bridge/patches/0001-metal2vulkan-ios-host-pages.patch')
     plugin = out/'drivers/AdrenoMetal/NativeAdrenoMetalPlugin.mm'
     text = plugin.read_text()
     # Exact source boundary: keep common API/env behavior, exclude all of the

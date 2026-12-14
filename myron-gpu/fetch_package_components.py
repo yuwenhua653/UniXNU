@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 
 from audit_userspace_artifact import require, sha
+from metal_source_binding import check_current
 from prepare_metal_sidecars import COMPONENT, CONTRACT, DATA_HELPER, addon, verified_files
 
 
@@ -14,9 +15,7 @@ def api(endpoint):
     return json.loads(subprocess.check_output(['gh', 'api', endpoint]))
 
 
-def resolve(repository, branch, pin, workflow, name, cached=None):
-    run_url = f"repos/{repository}/actions/runs/{pin['run']}"
-    run = api(run_url)
+def validate_run(run, repository, branch, pin, workflow, name):
     require(run['id'] == pin['run'] and run['head_sha'] == pin['commit']
             and run['path'] == f'.github/workflows/{workflow}'
             and run['head_branch'] == branch and run['event'] in ('push', 'workflow_dispatch')
@@ -24,6 +23,12 @@ def resolve(repository, branch, pin, workflow, name, cached=None):
             f"Unexpected source for {name} in run {pin['run']}")
     require(run['status'] == 'completed' and run['conclusion'] == 'success',
             f"Producer {pin['run']} for {name} has not completed successfully")
+
+
+def resolve(repository, branch, pin, workflow, name, cached=None):
+    run_url = f"repos/{repository}/actions/runs/{pin['run']}"
+    run = api(run_url)
+    validate_run(run, repository, branch, pin, workflow, name)
     # The cache can outlive the original artifact. Keep checking the producer
     # and require the exact ZIP bytes before the normal signed-file audit.
     if (cached is not None and not cached.is_symlink() and cached.is_file()
@@ -56,6 +61,7 @@ def check_addon(metal, helper):
 
 
 def main():
+    check_current(COMPONENT)
     repo = os.environ['GITHUB_REPOSITORY']
     branch = os.environ['GITHUB_REF_NAME']
     temp = Path(os.environ['RUNNER_TEMP'])

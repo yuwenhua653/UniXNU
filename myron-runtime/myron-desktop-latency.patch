@@ -194,7 +194,18 @@
   if(boot_ui_trace_begin)boot_ui_trace_begin();
 --- a/device/myron27/package/BootUiTraceProbe.c
 +++ b/device/myron27/package/BootUiTraceProbe.c
-@@ -238,8 +238,12 @@
+@@ -130,6 +130,10 @@
+  draft_pid[role]=(unsigned)pid;draft_slide[role]=slide;
+  strlcpy(draft_names[role],name,sizeof(draft_names[role]));
+  if(!task_lock_try(task)){++draft_busy;return;}
++ // Inspect freezer state under the existing task lock. A diagnostic walk
++ // must not fault frozen user stacks or dyld image pages back into memory.
++ // Skip this sample only. Never hold the lock across VM reads.
++ if(task->frozen || task->changing_freeze_state){task_unlock(task);return;}
+  vm_map_t map=task->map;
+  if(!map){task_unlock(task);++draft_busy;return;}
+  vm_map_reference(map);
+@@ -238,8 +242,12 @@
   if(space)is_release(space);
   vm_map_deallocate(map);boot_ui_trace_phase=1;
  }

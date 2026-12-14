@@ -45,6 +45,32 @@ static int poster_role(const char *path, unsigned *version) {
  return -1;
 }
 
+// A zero slot never matches. Only metadata for the first complete reply per role
+// is published, independently of the first native observation (possibly an error).
+static struct {
+ unsigned state, version, native_class, effective_class, cprotect, readonly, opt_in;
+} poster_directory_reply[PosterRoles];
+
+unsigned myron_poster_directory_slot(const char *path, unsigned *version) {
+ return (unsigned)(poster_role(path, version) + 1);
+}
+
+void myron_poster_directory_reply(unsigned slot, unsigned version, unsigned native_class,
+                                  unsigned effective_class, unsigned cprotect,
+                                  unsigned readonly, unsigned opt_in) {
+ if (!slot || slot > PosterRoles) return;
+ unsigned index = slot - 1, expected = 0;
+ if (!__atomic_compare_exchange_n(&poster_directory_reply[index].state, &expected, 1, 0,
+                                  __ATOMIC_RELAXED, __ATOMIC_RELAXED)) return;
+ poster_directory_reply[index].version = version;
+ poster_directory_reply[index].native_class = native_class;
+ poster_directory_reply[index].effective_class = effective_class;
+ poster_directory_reply[index].cprotect = cprotect;
+ poster_directory_reply[index].readonly = readonly;
+ poster_directory_reply[index].opt_in = opt_in;
+ __atomic_store_n(&poster_directory_reply[index].state, 2, __ATOMIC_RELEASE);
+}
+
 void myron_poster_attrs_record(const char *path, unsigned wanted, unsigned returned,
                                unsigned protection, unsigned access, unsigned error) {
  unsigned version;
@@ -74,5 +100,16 @@ static void myron_log_poster_attrs(char *out, size_t cap, size_t *at) {
   log_number(out,cap,at,"attribute_returned=",poster_attrs[r][k].returned);
   if (poster_attrs[r][k].returned)
    log_number(out,cap,at,k == 0 ? "protection_class=" : "access_rwx=",poster_attrs[r][k].value);
+ }
+ for (unsigned r = 0; r < PosterRoles; ++r) {
+  if (__atomic_load_n(&poster_directory_reply[r].state, __ATOMIC_ACQUIRE) != 2) continue;
+  log_text(out,cap,at,"[PosterBoard directory "); log_text(out,cap,at,roles[r]);
+  log_text(out,cap,at," reply]\n");
+  log_number(out,cap,at,"store_version=",poster_directory_reply[r].version);
+  log_number(out,cap,at,"native_class=",poster_directory_reply[r].native_class);
+  log_number(out,cap,at,"effective_class=",poster_directory_reply[r].effective_class);
+  log_number(out,cap,at,"mnt_cprotect=",poster_directory_reply[r].cprotect);
+  log_number(out,cap,at,"mnt_readonly=",poster_directory_reply[r].readonly);
+  log_number(out,cap,at,"dir_class_opt_in=",poster_directory_reply[r].opt_in);
  }
 }

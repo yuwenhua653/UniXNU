@@ -32,4 +32,11 @@ def check():
             contract.get('earlyboot_program')=='/usr/libexec/HorizonSetup' and
             contract.get('earlyboot_task')=='restore-datapartition','Wrong early startup route')
     print('PASS: compiled helper, early adapter, source manifest, eight-file addon and four-entry trust pins agree')
-if __name__=='__main__':check()
+if __name__=='__main__':
+    # This CLI is the device workflow's first package gate. The standalone
+    # helper check is also used during promotion, before the new pin exists.
+    from metal_source_binding import check_current
+    from prepare_metal_sidecars import COMPONENT
+    check()
+    check_current(COMPONENT)
+    print('PASS: package selected the signed Metal producer for this recipe')

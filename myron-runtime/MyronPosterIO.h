@@ -16,6 +16,29 @@ static struct {
 } poster_roundtrip[PosterRoles];
 static unsigned poster_waiting;
 
+// myron_poster_discovery assigns op 6 only to success and ENOENT. Other
+// lookup errors remain in op 7. Keep no attempted names or failed versions.
+static struct {
+    unsigned ok, enoent, low, high;
+} poster_lookup[PosterRoles];
+
+static void poster_note_lookup(unsigned role,unsigned version,unsigned error) {
+    if (error) {
+        __atomic_fetch_add(&poster_lookup[role].enoent,1,__ATOMIC_RELAXED);
+        return;
+    }
+    // A valid version is positive. Zero means no successful lookup yet.
+    unsigned low=__atomic_load_n(&poster_lookup[role].low,__ATOMIC_RELAXED);
+    while ((!low || version<low) &&
+           !__atomic_compare_exchange_n(&poster_lookup[role].low,&low,version,0,
+                                        __ATOMIC_RELAXED,__ATOMIC_RELAXED)) {}
+    unsigned high=__atomic_load_n(&poster_lookup[role].high,__ATOMIC_RELAXED);
+    while (version>high &&
+           !__atomic_compare_exchange_n(&poster_lookup[role].high,&high,version,0,
+                                        __ATOMIC_RELAXED,__ATOMIC_RELAXED)) {}
+    __atomic_fetch_add(&poster_lookup[role].ok,1,__ATOMIC_RELEASE);
+}
+
 unsigned myron_poster_waiting_read(void) {
     return __atomic_load_n(&poster_waiting,__ATOMIC_ACQUIRE);
 }
@@ -84,6 +107,7 @@ void myron_poster_io_record(const char *parent,const char *leaf,unsigned data,un
             int directory=(n>0 && (size_t)n<sizeof(whole))?poster_role(whole,&version):-1;
             if (directory>=0) {
                 kind=PosterStoreDir;
+                if (op==6) poster_note_lookup((unsigned)directory,version,error);
                 if (op==4 || op==5)
                     poster_pair_attribute((unsigned)directory,version,op,error,requested,value,token,generation);
             }
@@ -147,6 +171,16 @@ static void myron_log_poster_io(char *out,size_t cap,size_t *at) {
         snprintf(line,sizeof(line),"poster_fs kind=%s op=%s ok=%u failures=%u errno=%u class_requested=%u class=%u\n",
                  kinds[k],ops[op],ok,failed,witnessed?poster_io[k][op].first_errno:0,
                  witnessed?poster_io[k][op].class_on_error:0,witnessed?poster_io[k][op].first_error_class:0);
+        log_text(out,cap,at,line);
+    }
+    for (unsigned r=0;r<PosterRoles;++r) {
+        unsigned ok=__atomic_load_n(&poster_lookup[r].ok,__ATOMIC_ACQUIRE);
+        unsigned misses=__atomic_load_n(&poster_lookup[r].enoent,__ATOMIC_RELAXED);
+        if (!ok && !misses) continue;
+        char line[128];
+        snprintf(line,sizeof(line),"poster_lookup directory=%s ok=%u enoent=%u ok_min=%u ok_max=%u\n",
+                 dirs[r],ok,misses,ok?__atomic_load_n(&poster_lookup[r].low,__ATOMIC_RELAXED):0,
+                 ok?__atomic_load_n(&poster_lookup[r].high,__ATOMIC_RELAXED):0);
         log_text(out,cap,at,line);
     }
 }

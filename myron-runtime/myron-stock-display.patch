@@ -1,0 +1,118 @@
+--- a/Library/MyronPlatformSecLib/StockDisplay.c
++++ b/Library/MyronPlatformSecLib/StockDisplay.c
+@@ -1,5 +1,6 @@
+ /* SPDX-License-Identifier: BSD-2-Clause-Patent
+  * Pinned MYRON DisplayDxe c88aea547dcd32b95abaf3064c9d83b495cf33f723804b2f47079288ef80c609.
++ * MYRON OS4.0.6.0 DisplayDxe 62aa308532c44b22395ecbcd8c38a310d5bb93a2c5206d97e01ab07f6f6139e2.
+  * Read-only parser. No original code/protocol is ever called. CRCs are version
+  * fingerprints, not authentication. See reference/display-handoff-20261025.md.
+  */
+@@ -23,47 +24,70 @@
+                                      MYRON_DISPLAY_HANDOFF *Out)
+ {
+   CONST UINT8 *P = Image;
+-  UINT32 W, H, Pitch, MaxMode, Mode;
++  CONST UINT8 *Gop, *State, *Surface, *Panel;
++  UINT32 ImageBytes, ModeRva, W, H, Pitch, MaxMode, Mode;
+   UINT64 Base, Bytes, Extent;
+   if (Out == NULL) return EFI_INVALID_PARAMETER;
+   ZeroMem (Out, sizeof (*Out));
+-  if (P == NULL || Size < MYRON_STOCK_DISPLAY_SIZE || (LoadedBase & 0xFFF) ||
+-      LoadedBase > MAX_UINT64 - MYRON_STOCK_DISPLAY_SIZE) return EFI_INVALID_PARAMETER;
++  // MYRON_STOCK_DISPLAY_SIZE is the minimum span, not a fixed scan stride.
++  if (P == NULL || Size < MYRON_STOCK_DISPLAY_SIZE || (LoadedBase & 0xFFF))
++    return EFI_INVALID_PARAMETER;
+   if (P[0] != 'M' || P[1] != 'Z' || Le32 (P + 0x3C) != 0xE58 ||
+-      Le32 (P + 0xE58) != 0x4550 || Le32 (P + 0xE5C) != 0x0003AA64 ||
+-      Le32 (P + 0xEA8) != MYRON_STOCK_DISPLAY_SIZE ||
+-      Crc (P + 0x25B0, 0x808) != 0xA8F010FD ||
+-      Crc (P + 0x1C29C, 0xF4) != 0x44A408F0 ||
+-      Crc (P + 0x22994, 0xF0) != 0xE7DEB92E) return EFI_NOT_FOUND;
++      Le32 (P + 0xE58) != 0x4550 || Le32 (P + 0xE5C) != 0x0003AA64)
++    return EFI_NOT_FOUND;
++  ImageBytes = Le32 (P + 0xEA8);
++  if (ImageBytes > Size) return EFI_NOT_FOUND;
++  if (LoadedBase > MAX_UINT64 - ImageBytes) return EFI_INVALID_PARAMETER;
++  // Three relocation-free code ranges identify each reviewed layout. The
++  // protocol, mode state and primary MDP record moved independently.
++  if (ImageBytes == MYRON_STOCK_DISPLAY_SIZE) {
++    if (Crc (P + 0x25B0, 0x808) != 0xA8F010FD ||
++        Crc (P + 0x1C29C, 0xF4) != 0x44A408F0 ||
++        Crc (P + 0x22994, 0xF0) != 0xE7DEB92E) return EFI_NOT_FOUND;
++    Gop = P + 0x4E370;
++    ModeRva = 0x5CB90;
++    Panel = P + 0x633F0;
++  } else if (ImageBytes == 0x6F000U) {
++    if (Crc (P + 0x25B0, 0x808) != 0xABCE8230 ||
++        Crc (P + 0x1DB90, 0xF4) != 0x09BA83FA ||
++        Crc (P + 0x24368, 0xF0) != 0x58D5814E) return EFI_NOT_FOUND;
++    Gop = P + 0x50370;
++    ModeRva = 0x60830;
++    Panel = P + 0x670F0;
++  } else {
++    return EFI_NOT_FOUND;
++  }
++  State = P + ModeRva;
++  Surface = State + 0x950;
+   // Loaded, relocated protocol table; a raw EFI file copy does not qualify.
+-  if (Le64 (P + 0x4E370) != LoadedBase + 0x24EC ||
+-      Le64 (P + 0x4E378) != LoadedBase + 0x25B0 ||
+-      Le64 (P + 0x4E380) != LoadedBase + 0x35C4 ||
+-      Le64 (P + 0x4E388) != LoadedBase + 0x5CB90 ||
+-      P[0x5CB88] != 1) return EFI_UNSUPPORTED;
+-  MaxMode = Le32 (P + 0x5CB90);
+-  Mode = Le32 (P + 0x5CB94);
++  if (Le64 (Gop) != LoadedBase + 0x24EC ||
++      Le64 (Gop + 0x08) != LoadedBase + 0x25B0 ||
++      Le64 (Gop + 0x10) != LoadedBase + 0x35C4 ||
++      Le64 (Gop + 0x18) != LoadedBase + ModeRva ||
++      P[ModeRva - 8] != 1) return EFI_UNSUPPORTED;
++  MaxMode = Le32 (State);
++  Mode = Le32 (State + 0x04);
+   if (MaxMode == 0 || MaxMode > 8 || Mode >= MaxMode ||
+-      Le32 (P + 0x5D4E0) != MaxMode || Le32 (P + 0x5D4E4) != 0 ||
+-      Le32 (P + 0x5D4E8) != 0 || Le32 (P + 0x5CBB8) != Mode ||
+-      Le64 (P + 0x5CB98) != LoadedBase + 0x5CBBC || Le64 (P + 0x5CBA0) != 36 ||
+-      Le32 (P + 0x5CBBC) != 0x1000 || Le32 (P + 0x5CBC8) != 1 ||
+-      Le32 (P + 0x5D560) != 4 || Le32 (P + 0x5D564) != 1 || Le32 (P + 0x5D568) != 6 ||
+-      (Le32 (P + 0x63B08) & 0x4000)) return EFI_UNSUPPORTED;
+-  W = Le32 (P + 0x5CBC0); H = Le32 (P + 0x5CBC4);
+-  if (W == 0 || H == 0 || W > 8192 || H > 8192 || Le32 (P + 0x5CBDC) != W)
++      Le32 (Surface) != MaxMode || Le32 (Surface + 0x04) != 0 ||
++      Le32 (Surface + 0x08) != 0 || Le32 (State + 0x28) != Mode ||
++      Le64 (State + 0x08) != LoadedBase + ModeRva + 0x2C || Le64 (State + 0x10) != 36 ||
++      Le32 (State + 0x2C) != 0x1000 || Le32 (State + 0x38) != 1 ||
++      Le32 (Surface + 0x80) != 4 || Le32 (Surface + 0x84) != 1 || Le32 (Surface + 0x88) != 6 ||
++      (Le32 (Panel + 0x718) & 0x4000)) return EFI_UNSUPPORTED;
++  W = Le32 (State + 0x30); H = Le32 (State + 0x34);
++  if (W == 0 || H == 0 || W > 8192 || H > 8192 || Le32 (State + 0x4C) != W)
+     return EFI_UNSUPPORTED;
+   Pitch = W * 4;
+   Extent = (UINT64)Pitch * H;
+-  Base = Le64 (P + 0x5CBA8); Bytes = Le64 (P + 0x5CBB0);
++  Base = Le64 (State + 0x18); Bytes = Le64 (State + 0x20);
+   if ((Base & 3) || Base < 0xFC800000ULL || Bytes != Extent || Bytes > 0x2B00000 ||
+       Base - 0xFC800000ULL > 0x2B00000 - Bytes) return EFI_UNSUPPORTED;
+   // Independent MDP surface description must agree with the exported GOP.
+-  if (Le32 (P + 0x5D570) != W || Le32 (P + 0x5D574) != H ||
+-      Le64 (P + 0x5D580) != Base || Le64 (P + 0x5D588) != Bytes ||
+-      Le32 (P + 0x5D590) != Pitch || Le32 (P + 0x6349C) != W ||
+-      Le32 (P + 0x634A0) != H || Le32 (P + 0x634B8) != Pitch ||
+-      Le32 (P + 0x6378C) != 1 || Le32 (P + 0x63790) == 0) return EFI_UNSUPPORTED;
++  if (Le32 (Surface + 0x90) != W || Le32 (Surface + 0x94) != H ||
++      Le64 (Surface + 0xA0) != Base || Le64 (Surface + 0xA8) != Bytes ||
++      Le32 (Surface + 0xB0) != Pitch || Le32 (Panel + 0xAC) != W ||
++      Le32 (Panel + 0xB0) != H || Le32 (Panel + 0xC8) != Pitch ||
++      Le32 (Panel + 0x39C) != 1 || Le32 (Panel + 0x3A0) == 0) return EFI_UNSUPPORTED;
+   Out->Magic = MYRON_DISPLAY_MAGIC; Out->Version = 1; Out->Status = 1;
+   Out->ImageBase = LoadedBase; Out->Base = Base; Out->Bytes = Bytes;
+   Out->Width = W; Out->Height = H; Out->Stride = Pitch; Out->Format = 1;
+@@ -85,7 +109,7 @@
+   ZeroMem (&Found, sizeof (Found));
+   for (UINTN Offset = 0; Offset <= Size - MYRON_STOCK_DISPLAY_SIZE; Offset += 0x1000) {
+     if (P[Offset] != 'M' || P[Offset + 1] != 'Z') continue;
+-    Status = MyronValidateStockDisplay (P + Offset, MYRON_STOCK_DISPLAY_SIZE, PhysicalBase + Offset, &Candidate);
++    Status = MyronValidateStockDisplay (P + Offset, Size - Offset, PhysicalBase + Offset, &Candidate);
+     if (Status == EFI_NOT_FOUND) continue;
+     Recognized++;
+     if (!EFI_ERROR (Status)) { Found = Candidate; Valid++; }

@@ -571,7 +571,7 @@ index 906aa7e..ab484d0 100644
  import subprocess
  
 -SOURCE_SHA256 = 'c81874564a4ff9e09ec6144d8603f05bbda37da32ea3ed6fd88a568108897b32'
-+SOURCE_SHA256 = '583596faff991558e745ceee8f5f58fd6b1137c860ac6c8f0539043cc4f65cf4'
++SOURCE_SHA256 = 'c326b4327b2da832ba42b66bc79c266ec7f554472e7676d865e77e653dd8bbf7'
  REPOS = (
      ('', 'Project-Silicium/Mu-Silicium', 'e51cd877e31c8fbb322032dc4cb6715e83d25ad3'),
      ('Mu_Basecore', 'microsoft/mu_basecore', 'cfb93724a06ff86ff5ba971413368a7809ee42a5'),

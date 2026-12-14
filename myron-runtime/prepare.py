@@ -166,6 +166,14 @@ prelink=u/'kits/XnuPrelink'""")
         '    def test_staging_names_args_and_existing_output(self):')
     # The GOP/UI uses 3x. The N104 system ships N104 artwork in a different class.
     replace(d/'board.toml','"display-scale" = 2','"display-scale" = 3')
+    # CoreUI resource strings from N104AP (freedomtan/585abcb51b8ba012269055c97dc244a2).
+    # Use sRGB resources on the current 8-bit SDR output. No hardware feature changes.
+    replace(d/'board.toml','compatible-device-fallback = "iPhone11,8"',
+        'compatible-device-fallback = "iPhone11,8"\n'
+        'graphics-featureset-class = "APPLE6"\n'
+        'graphics-featureset-fallbacks = "APPLE5:APPLE4:APPLE3:APPLE3v1:APPLE2:APPLE1:GLES2,0"\n'
+        'artwork-dynamic-displaymode = "0"\n'
+        'artwork-display-gamut = "sRGB"')
     shutil.copyfile(here/'wallpaper_catalog.py',d/'wallpaper_catalog.py')
     replace(d/'prepare_userland.py', "            checkpoint('original-userland',evidence)",
         "            from wallpaper_catalog import verify_default_wallpaper\n"

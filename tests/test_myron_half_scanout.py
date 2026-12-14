@@ -62,9 +62,31 @@ static void compare_ui_rows(unsigned width,unsigned offset) {
     assert(convertHalfRows(got.data()+offset,ds*height*4,ds*4,input.data(),ss*height*8,ss*8,width,height));
     assert(got==expected);
 }
+// Vary source byte alignment, alternate destination alignment across rows,
+// and end exactly at the last visible pixel, including four-to-two-to-one tails.
+static void compare_cursor_tails(unsigned width,unsigned skew,unsigned offset,bool flat) {
+    constexpr unsigned height=3;
+    const size_t ss=width*8+3,ds=width*4+(width%2?8:4);
+    const size_t sl=ss*(height-1)+width*8,dl=ds*(height-1)+width*4;
+    std::vector<uint8_t> input(skew+sl,0x96);
+    std::vector<uint32_t> expected(offset+dl/4,0xabcdef01),got(expected);
+    for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x) {
+        uint64_t p=uint64_t(x+width*y+1)*0x9e3779b97f4a7c15ULL;
+        if(flat && (x+3<width || x==width/4 || x==width/4+1 ||
+                    x==width-2-width/4 || x==width-1-width/4))
+            p=(p&0xffff000000000000ULL)|0x380034003c00ULL;
+        memcpy(input.data()+skew+ss*y+x*8,&p,8);
+        assert(referenceHalfRows(&expected[offset+ds/4*y+x],4,4,&p,8,8,1,1));
+    }
+    assert(convertHalfRows(got.data()+offset,dl,ds,input.data()+skew,sl,ss,width,height));
+    assert(got==expected);
+}
 int main(int argc,char **argv) {
     mode=unsigned(atoi(argv[1]));(void)argc;
     for(unsigned width:{15,16,17,31,32,33,1200})for(unsigned offset:{0,1})compare_ui_rows(width,offset);
+    for(unsigned w:{16,17,18,19,30,31,32,33,34,35,1199,1200,1201})
+        for(unsigned skew=0;skew<8;++skew)for(unsigned offset:{0,1})for(bool flat:{false,true})
+            compare_cursor_tails(w,skew,offset,flat);
     compare(65536,1,0,0);compare(65536,1,0,4);
     for(unsigned w:{1,2,3,7,31,1200})for(unsigned pad:{0,1,4})for(unsigned offset:{0,4})compare(w,5,pad,offset);
     uint64_t source=0;uint32_t out=0x12345678;

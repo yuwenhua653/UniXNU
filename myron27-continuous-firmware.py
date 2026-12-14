@@ -101,6 +101,16 @@ if not historical or 'product' in board_adt:
     elif a.source_repo is not None:
         # A resumed artifact must match its original producer's board.
         phone_words=board_adt['product']['u32']
+        # A retained producer may predate the four CoreUI resource strings.
+        for key,value in board_adt['product']['string'].items():
+            phone_strings.setdefault(key,value)
+    else:
+        phone_strings.update({
+            'graphics-featureset-class':'APPLE6',
+            'graphics-featureset-fallbacks':'APPLE5:APPLE4:APPLE3:APPLE3v1:APPLE2:APPLE1:GLES2,0',
+            'artwork-dynamic-displaymode':'0',
+            'artwork-display-gamut':'sRGB',
+        })
     for key,value in phone_strings.items():
         need(product.get(key)==value.encode()+bytes(1),'Embedded /product/'+key+' differs from reviewed myron UI profile')
     for key,value in phone_words.items():
@@ -220,6 +230,11 @@ run('tests/check_root_handoff.py','--edk2',a.work/'mu/Mu_Basecore','--upstream',
 run('build_firmware.py','--mu',a.work/'mu','--upstream',up,'--staged',a.work/'loader-source','--clang-bin',a.clang_bin,'--payload',payload,'--out',a.work/'firmware')
 run('tests/verify_firmware.py','--build',a.work/'firmware','--mu',a.work/'mu','--staged',a.work/'loader-source','--qemu-test',a.work/'capsule-test','--out',a.work/'firmware/firmware-verification.json')
 fv=bp.read_json(a.work/'firmware/firmware-verification.json');fw=bp.read_json(a.work/'firmware/firmware-build.json');host=bp.read_json(a.work/'root-handoff/report.json')
+if a.source_repo is None or (repo/'myron-runtime/myron-stock-display.patch').is_file():
+    display_source = 'Library/MyronPlatformSecLib/StockDisplay.c'
+    need(fw['board_source_hashes'].get(display_source) ==
+         '4ce3b5186c758202d99c4cfe05fa7997af397ced04161cece29f939c75afa3a9',
+         'Compiled SEC board sources differ from the reviewed stock display handoff')
 menu_stages = fw.get('menu_dispatch_stages', [])
 if a.source_repo is None or (device/'myron-menu-dispatch.patch').is_file():
     need(menu_stages == ['M1 Entry selected','M2 Device tree','M3 Reading initrd','M4 DarwinBoot'],

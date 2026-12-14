@@ -108,7 +108,7 @@ def audit(archive, expected_sha):
             files[name]=sha(raw);cursor+=(packed+7)&~7
         expected={n.removeprefix(base) for n in z.namelist() if n.startswith(base+bundle) and not n.endswith('/')}
         require(cursor==len(data) and {n.removeprefix('addons/') for n in files}==expected,'addon files differ')
-    return dict(artifact_sha256=expected_sha,target=report['target'],images=images,
+    return dict(artifact_sha256=expected_sha,source_manifest_sha256=sha(manifest),target=report['target'],images=images,
                 daemon=daemon,addon_sha256=report['addon_sha256'],addon_bytes=len(data),addon_files=files,
                 host_verified=True,hardware_tested=False,flashable=False)
 

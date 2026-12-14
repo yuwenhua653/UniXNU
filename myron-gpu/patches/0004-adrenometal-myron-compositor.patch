@@ -1,0 +1,375 @@
+diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
+index df72c78c65ae3390ff32aa2bf9ee79a624d333f7..fff4070544d484195d9bc254a77e10aa8741fb2f 100644
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -37,6 +37,8 @@
+ #include <mach-o/loader.h>
+ #include <execinfo.h>
+ #include <mach/mach.h>
++#include <mach/thread_act.h>
++#include <mach/thread_policy.h>
+ #include <thread>
+ #include <fcntl.h>
+ #include <unistd.h>
+@@ -50,6 +52,7 @@
+ #include "bridge/NativeMetalObjects.h"
+ #include "SharedShaderCache.h"
+ #include "QueuePriority.h"
++#include "RenderWorkerScheduling.h"
+ #include "NativeBridgeMetalFrontend.h"
+ #include "NativeGpuTrace.h"
+ #include "NativeGpuLatency.h"
+@@ -2108,6 +2111,11 @@ static void dumpSurfacesOnce(NSSet *textures,NSSet *owners) {
+  if(manifest)fclose(manifest);
+ }
+ @interface NBCommandBuffer : NBObject {
++@private
++ // A client can wait for completion while holding the public Objective-C monitor.
++ std::mutex _callbackLock;
++ std::atomic<bool> _schedulingDelivered;
++ bool _completionDelivered, _scheduleRefused;
+ @public
+  EncodedWork encodedWork;   // the command buffer's single encoder thread, not global counter deltas
+  uint64_t createdUs;
+@@ -2136,7 +2144,6 @@ static void dumpSurfacesOnce(NSSet *textures,NSSet *owners) {
+ - (void)watchTexture:(NBTexture *)texture;
+ @property(nonatomic,strong) dispatch_group_t handlers;
+ @property(nonatomic,strong) dispatch_group_t schedulingHandlers;
+-@property(nonatomic) BOOL schedulingDelivered;
+ // NATIVE_METAL_DUMP_CB: the textures this command buffer wrote, met while it was encoded (dumpTargets), the render pass's attachments
+ // waiting for their encoder (dumpPending), how many passes and kernels it encoded so far, and whether it is the plugin's own readback.
+ @property(nonatomic,strong) NSMutableArray *dumpTargets,*dumpPending;
+@@ -2327,6 +2334,47 @@ static thread_local EncodeBatch *tBatch;
+ // priority decayed under its own load (47 to 37 in untagged-102cb4a069) and then waited runnable behind other P-core work: 53 of 78
+ // samples during encoding calls of 30 ms or more were on a run queue. The first CoreAnimation thread that makes a command buffer is the
+ // reference; a timeshare reference leaves the encoding thread as it is.
++struct RenderSchedulingHost {
++ using Thread=thread_t;
++ struct Policy {
++  bool realtime=false;
++  thread_time_constraint_policy_data_t time{};
++  thread_extended_policy_data_t extended{};
++  thread_precedence_policy_data_t precedence{};
++ };
++ static Thread current(){return mach_thread_self();}
++ static void release(Thread thread){mach_port_deallocate(mach_task_self(),thread);}
++ static bool alive(Thread thread){mach_port_type_t type=0;return mach_port_type(mach_task_self(),thread,&type)==KERN_SUCCESS && (type&MACH_PORT_TYPE_SEND);}
++ static bool capture(pthread_t reference,Policy &p) {
++  const thread_t thread=pthread_mach_thread_np(reference);
++  if(thread==MACH_PORT_NULL)return false;
++  boolean_t def=FALSE;mach_msg_type_number_t count=THREAD_TIME_CONSTRAINT_POLICY_COUNT;
++  if(thread_policy_get(thread,THREAD_TIME_CONSTRAINT_POLICY,(thread_policy_t)&p.time,&count,&def)==KERN_SUCCESS && !def && p.time.period && p.time.computation){p.realtime=true;return true;}
++  int scheduling=SCHED_OTHER;sched_param param{};
++  if(pthread_getschedparam(reference,&scheduling,&param) || scheduling==SCHED_OTHER)return false;
++  count=THREAD_EXTENDED_POLICY_COUNT;def=FALSE;
++  if(thread_policy_get(thread,THREAD_EXTENDED_POLICY,(thread_policy_t)&p.extended,&count,&def)!=KERN_SUCCESS)return false;
++  count=THREAD_PRECEDENCE_POLICY_COUNT;def=FALSE;
++  return thread_policy_get(thread,THREAD_PRECEDENCE_POLICY,(thread_policy_t)&p.precedence,&count,&def)==KERN_SUCCESS;
++ }
++ static bool apply(Thread thread,const Policy &p) {
++  if(p.realtime)return thread_policy_set(thread,THREAD_TIME_CONSTRAINT_POLICY,(thread_policy_t)&p.time,THREAD_TIME_CONSTRAINT_POLICY_COUNT)==KERN_SUCCESS;
++  thread_extended_policy_data_t oldExtended{};thread_precedence_policy_data_t oldPrecedence{};
++  mach_msg_type_number_t count=THREAD_EXTENDED_POLICY_COUNT;boolean_t def=FALSE;
++  if(thread_policy_get(thread,THREAD_EXTENDED_POLICY,(thread_policy_t)&oldExtended,&count,&def)!=KERN_SUCCESS)return false;
++  count=THREAD_PRECEDENCE_POLICY_COUNT;def=FALSE;
++  if(thread_policy_get(thread,THREAD_PRECEDENCE_POLICY,(thread_policy_t)&oldPrecedence,&count,&def)!=KERN_SUCCESS)return false;
++  if(thread_policy_set(thread,THREAD_EXTENDED_POLICY,(thread_policy_t)&p.extended,THREAD_EXTENDED_POLICY_COUNT)!=KERN_SUCCESS)return false;
++  if(thread_policy_set(thread,THREAD_PRECEDENCE_POLICY,(thread_policy_t)&p.precedence,THREAD_PRECEDENCE_POLICY_COUNT)==KERN_SUCCESS)return true;
++  (void)thread_policy_set(thread,THREAD_EXTENDED_POLICY,(thread_policy_t)&oldExtended,THREAD_EXTENDED_POLICY_COUNT);
++  (void)thread_policy_set(thread,THREAD_PRECEDENCE_POLICY,(thread_policy_t)&oldPrecedence,THREAD_PRECEDENCE_POLICY_COUNT);
++  return false;
++ }
++};
++static render_scheduling::Workers<RenderSchedulingHost> &renderWorkers() {
++ static auto *workers=new render_scheduling::Workers<RenderSchedulingHost>;
++ return *workers;
++}
+ static std::atomic<pthread_t> gEncodeReference{nullptr};
+ static void encodeAdoptReference() {
+  static bool adopted=false;
+@@ -2334,6 +2382,18 @@ static void encodeAdoptReference() {
+  const pthread_t reference=gEncodeReference.load(std::memory_order_acquire);
+  if(!reference)return;
+  adopted=true;
++ const thread_t refMach=nativeIsRenderServer()?pthread_mach_thread_np(reference):MACH_PORT_NULL;
++ if(refMach!=MACH_PORT_NULL) {
++  thread_time_constraint_policy_data_t tc{};
++  mach_msg_type_number_t count=THREAD_TIME_CONSTRAINT_POLICY_COUNT;
++  boolean_t getDefault=FALSE;
++  if(thread_policy_get(refMach,THREAD_TIME_CONSTRAINT_POLICY,(thread_policy_t)&tc,&count,&getDefault)==KERN_SUCCESS &&
++     !getDefault && tc.period>0 && tc.computation>0) {
++   if(thread_policy_set(pthread_mach_thread_np(pthread_self()),THREAD_TIME_CONSTRAINT_POLICY,(thread_policy_t)&tc,
++                        THREAD_TIME_CONSTRAINT_POLICY_COUNT)==KERN_SUCCESS)
++    return;
++  }
++ }
+  int policy=SCHED_OTHER;sched_param param{};
+  if(pthread_getschedparam(reference,&policy,&param) || policy==SCHED_OTHER)return;
+  (void)pthread_setschedparam(pthread_self(),policy,&param);
+@@ -2353,6 +2413,7 @@ static EncodeThread &encodeThread() {
+     const uint32_t depth=(uint32_t)t.batches.size(),tasks=(uint32_t)batch->count;
+     lock.unlock();tEncodeBatchId=batch->serial;
+     encodeAdoptReference();
++    if(nativeIsRenderServer())renderWorkers().adopt(pthread_self());
+     batchStage(batch->serial,2,batch->enqueuedUs,tasks,depth);
+     const uint64_t cpuBefore=diagOn()?threadCpuUs():0;
+     @autoreleasepool {batch->run();}
+@@ -3303,16 +3364,15 @@ static void dumpReadback(NBCommandBuffer *source,uint64_t appIndex) {
+ // IOGPUMetalCommandBuffer's userDictionary: a mutable dictionary per command buffer, which MPS keeps its per-buffer state in (nil lost it).
+ static char kUserDictionaryKey;
+ - (id)userDictionary {
+- @synchronized(self) {
+-  NSMutableDictionary *dictionary=objc_getAssociatedObject(self,&kUserDictionaryKey);
+-  if(!dictionary){dictionary=[NSMutableDictionary dictionary];objc_setAssociatedObject(self,&kUserDictionaryKey,dictionary,OBJC_ASSOCIATION_RETAIN_NONATOMIC);}
+-  return dictionary;
+- }
++ std::lock_guard<std::mutex> lock(_callbackLock);
++ NSMutableDictionary *dictionary=objc_getAssociatedObject(self,&kUserDictionaryKey);
++ if(!dictionary){dictionary=[NSMutableDictionary dictionary];objc_setAssociatedObject(self,&kUserDictionaryKey,dictionary,OBJC_ASSOCIATION_RETAIN_NONATOMIC);}
++ return dictionary;
+ }
+ // iPadOS 27: QuartzCore names the tasks a command buffer works for (GPU time attribution), on every buffer; there is no such accounting here.
+ - (void)setResponsibleTaskIDs:(const void *)ids count:(NSUInteger)count {(void)ids;(void)count;}
+ - (instancetype)init {
+- if((self=[super init])){_scheduledHandlers=[NSMutableArray array];_completedHandlers=[NSMutableArray array];_surfaces=[NSMutableSet set];_resourceOwners=[NSMutableSet set];_handlers=dispatch_group_create();_schedulingHandlers=dispatch_group_create();}
++ if((self=[super init])){_schedulingDelivered=false;_completionDelivered=false;_scheduleRefused=false;_scheduledHandlers=[NSMutableArray array];_completedHandlers=[NSMutableArray array];_surfaces=[NSMutableSet set];_resourceOwners=[NSMutableSet set];_handlers=dispatch_group_create();_schedulingHandlers=dispatch_group_create();}
+  if(self){traceNumber=++gFrameNumber;createdUs=nowUs();createCpu=threadCpuUs();createTid=threadIdLow();earlyEligible=onRenderServerThread();if(earlyEligible){pthread_t none=nullptr;gEncodeReference.compare_exchange_strong(none,pthread_self());traceThread(1);}frontStage(traceNumber,0,1);}
+  return self;
+ }
+@@ -3545,8 +3605,31 @@ static char kUserDictionaryKey;
+  }
+  return made;
+ }
+-- (void)addScheduledHandler:(MTLCommandBufferHandler)block {if(block)@synchronized(self){[_scheduledHandlers addObject:[block copy]];}}
+-- (void)addCompletedHandler:(MTLCommandBufferHandler)block {if(block)@synchronized(self){[_completedHandlers addObject:[block copy]];}}
++- (void)addScheduledHandler:(MTLCommandBufferHandler)block {
++ if(!block)return;
++ MTLCommandBufferHandler copy=[block copy];
++ bool already=false;
++ {
++  std::lock_guard<std::mutex> lock(_callbackLock);
++  if(_schedulingDelivered)already=!_scheduleRefused;
++  else [_scheduledHandlers addObject:copy];
++ }
++ if(already)dispatch_async(dispatch_get_global_queue(QOS_CLASS_DEFAULT,0),^{copy((id<MTLCommandBuffer>)self);});
++}
++- (void)addCompletedHandler:(MTLCommandBufferHandler)block {
++ if(!block)return;
++ MTLCommandBufferHandler copy=[block copy];
++ bool already=false;
++ {
++  std::lock_guard<std::mutex> lock(_callbackLock);
++  if(_completionDelivered)already=true;
++  else [_completedHandlers addObject:copy];
++ }
++ if(already){
++  dispatch_queue_t queue=_queue.completionQueue?:dispatch_get_global_queue(QOS_CLASS_DEFAULT,0);
++  dispatch_async(queue,^{copy((id<MTLCommandBuffer>)self);});
++ }
++}
+ // A drawable (RenderBox's CAMetalLayer path) is presented once the GPU has written it: this runtime's scheduling comes before completion.
+ - (void)presentDrawable:(id<MTLDrawable>)drawable {[self addCompletedHandler:^(id<MTLCommandBuffer>){[drawable present];}];}
+ - (void)presentDrawable:(id<MTLDrawable>)drawable atTime:(CFTimeInterval)time {[self addCompletedHandler:^(id<MTLCommandBuffer>){[drawable presentAtTime:time];}];}
+@@ -3568,17 +3651,18 @@ static char kUserDictionaryKey;
+   CommitRecord &r=gCommitRing[self.commitIndex%32];
+   if(r.index==self.commitIndex)r.scheduledUs=took;
+  }
+- NSArray *handlers;
+- @synchronized(self){
+-  _schedulingDelivered=YES;handlers=[_scheduledHandlers copy];[_scheduledHandlers removeAllObjects];
++ NSArray *handlers=nil;
++ bool leave=false;
++ {
++  std::lock_guard<std::mutex> lock(_callbackLock);
++  if(!_schedulingDelivered){_schedulingDelivered=YES;leave=true;handlers=[_scheduledHandlers copy];[_scheduledHandlers removeAllObjects];}
+  }
+- void (^run)(void)=^{
+-  for(MTLCommandBufferHandler block in handlers)block((id<MTLCommandBuffer>)self);
+-  dispatch_group_leave(self->_schedulingHandlers);
+- };
+  // Run on the runtime's scheduled-handler thread, preserving its ordering and own-wait
+  // deadlock checks. The queue's completionQueue routes completed handlers only.
+- run();
++ if(leave){
++  for(MTLCommandBufferHandler block in handlers)block((id<MTLCommandBuffer>)self);
++  dispatch_group_leave(self->_schedulingHandlers);
++ }
+ }
+ // After completion (or a refusal): invalidate the CPU's view of imported surfaces, then completed handlers, once.
+ - (void)finish {
+@@ -3619,11 +3703,23 @@ static char kUserDictionaryKey;
+   nmb_command_buffer_release(handle);
+  }
+  NSArray *completedHandlers;
+- @synchronized(self){
+-  // A frontend refusal or a failed submission never scheduled. Unblock its waiter without inventing a scheduled event.
+-  if(!_schedulingDelivered){_schedulingDelivered=YES;[_scheduledHandlers removeAllObjects];dispatch_group_leave(_schedulingHandlers);}
++ NSMutableArray *refusedHandlers=nil;
++ bool leaveScheduling=false;
++ {
++  std::lock_guard<std::mutex> lock(_callbackLock);
++  // A refused commit must unblock the waiter without a successful scheduling event.
++  // Keep the block captures alive until we have dropped the private lock.
++  if(!_schedulingDelivered){
++   _scheduleRefused=true;_schedulingDelivered=YES;leaveScheduling=true;
++   refusedHandlers=_scheduledHandlers;_scheduledHandlers=nil;
++  }
++  _completionDelivered=true;
+   completedHandlers=[_completedHandlers copy];[_completedHandlers removeAllObjects];
+  }
++ if(leaveScheduling){
++  dispatch_group_leave(_schedulingHandlers);
++  [refusedHandlers removeAllObjects];
++ }
+  if(!watched.empty()) {
+   // A command buffer refused before its commit never hashed its sources.
+   for(const WatchedSource &source:watched)
+@@ -3714,7 +3810,7 @@ static char kUserDictionaryKey;
+ - (void)fireEarly {
+  if(!earlyEligible || encodedWork.passes==0 || !earlyOn())return;
+  NSArray *handlers;
+- @synchronized(self){handlers=[_completedHandlers copy];[_completedHandlers removeAllObjects];}
++ {std::lock_guard<std::mutex> lock(_callbackLock);handlers=[_completedHandlers copy];[_completedHandlers removeAllObjects];}
+  if(!handlers.count)return;
+  dispatch_queue_t queue=_queue.completionQueue?:dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE,0);
+  dispatch_async(queue,^{for(MTLCommandBufferHandler block in handlers)block((id<MTLCommandBuffer>)self);});
+@@ -5290,6 +5386,11 @@ extern "C" bool native_bridge_metal_system_cache(const char *reader,const uint32
+  gSystemCacheState=3;gSystemCacheText=nmb_last_error();
+  return false;
+ }
++static void renderWorkerStart() {
++ // Called on actual scheduler and completion workers before their first work.
++ (void)pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE,0);
++ renderWorkers().add();
++}
+ extern "C" id native_bridge_metal_open(const char *loader,const char *cache,uint64_t registryID,void (*missing)(const char *,const char *)) {
+  if(gDeviceObject)return gDeviceObject;
+  gMissing=missing;gInFlight=[NSMutableSet set];
+@@ -5303,7 +5404,7 @@ extern "C" id native_bridge_metal_open(const char *loader,const char *cache,uint
+    if(fd!=STDERR_FILENO){dup2(fd,STDERR_FILENO);close(fd);}
+   }
+  }
+- gDevice=nmb_device_open(loader,cache);
++ gDevice=nativeIsRenderServer()?nmb_device_open_with_worker_start(loader,cache,renderWorkerStart):nmb_device_open(loader,cache);
+  if(loader)gLoaderPath=loader;
+  if(diagOn() && loader) {
+   if(gpuTraceOn())if(void *library=dlopen(loader,RTLD_NOW|RTLD_NOLOAD))
+diff --git a/RenderWorkerScheduling.h b/RenderWorkerScheduling.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..80cf82fe00ceeedbede374dde60be004ef75f95a
+--- /dev/null
++++ b/RenderWorkerScheduling.h
+@@ -0,0 +1,48 @@
++// SPDX-License-Identifier: MIT
++#pragma once
++#include <array>
++#include <atomic>
++#include <mutex>
++
++// Own at most four worker thread rights until process exit. A failed device
++// open can leave dead rights, which the next registration replaces.
++namespace render_scheduling {
++template<class Host> class Workers {
++ using Thread=typename Host::Thread;
++ struct Slot {Thread thread{};bool applied=false;};
++ std::mutex lock;
++ std::array<Slot,4> slots{};
++ typename Host::Policy policy{};
++ bool captured=false;
++ std::atomic<bool> settled{false};
++ void apply() {
++  bool done=true;
++  for(auto &slot:slots)if(slot.thread && !slot.applied) {
++   if(!Host::alive(slot.thread)){Host::release(slot.thread);slot={};continue;}
++   slot.applied=Host::apply(slot.thread,policy);done=done&&slot.applied;
++  }
++  settled.store(done,std::memory_order_release);
++ }
++public:
++ void add() {
++  const Thread self=Host::current();
++  std::lock_guard<std::mutex> guard(lock);
++  for(auto &slot:slots) {
++   if(slot.thread && !Host::alive(slot.thread)){Host::release(slot.thread);slot={};}
++   if(slot.thread==self){Host::release(self);return;}
++  }
++  for(auto &slot:slots)if(!slot.thread) {
++   slot={self,false};settled.store(false,std::memory_order_release);
++   if(captured)apply();
++   return;
++  }
++  Host::release(self);
++ }
++ template<class Reference> void adopt(Reference reference) {
++  if(settled.load(std::memory_order_acquire))return;
++  std::lock_guard<std::mutex> guard(lock);
++  if(!captured){if(!Host::capture(reference,policy))return;captured=true;}
++  apply();
++ }
++};
++}
+diff --git a/bridge/NativeMetalObjects.h b/bridge/NativeMetalObjects.h
+index 902846eac42171cdb429c7c762acdb03cc184c5f..2b44ce053c30d54ce4a3384cfb7c2a37da39f0a6 100644
+--- a/bridge/NativeMetalObjects.h
++++ b/bridge/NativeMetalObjects.h
+@@ -28,6 +28,10 @@ typedef struct NmbEvent NmbEvent;
+ typedef struct NmbFence NmbFence;
+ 
+ const char *nmb_last_error(void);
++/* Device workers call this once before reporting ready. The callback must be
++ * thread-safe, return promptly and remain callable for the process lifetime.
++ * A null callback preserves the ordinary device-open scheduling. */
++NmbDevice *nmb_device_open_with_worker_start(const char *loader, const char *cache, void (*worker_start)(void));
+ /* The bridge's embedded AIR fixtures: the runtime's own runtime_examples and kernel_function_constant_gate_fold. */
+ const void *nmb_fixture_air(size_t *length);
+ // The GPU scanout's half-float conversion kernel as AIR bitcode (GpuScanoutPresenter.h).
+diff --git a/bridge/NativeMetalObjects.rs b/bridge/NativeMetalObjects.rs
+index 4bd287b2800f75b477e6222c251e52b1a96e8392..48f98f26fc423c764bea553bced3bedce5e22689 100644
+--- a/bridge/NativeMetalObjects.rs
++++ b/bridge/NativeMetalObjects.rs
+@@ -252,10 +252,37 @@ fn flow_bits() -> u32 {
+     })
+ }
+ 
++// DeviceOptions compares callback Arcs by identity. Reuse a live registration
++// on an open retry, without keeping either a worker or its device alive.
++fn worker_start_hook(start: extern "C" fn()) -> std::sync::Arc<dyn Fn() + Send + Sync> {
++    use std::sync::{Arc, Mutex, Weak};
++    type Hook = dyn Fn() + Send + Sync;
++    static HOOKS: Mutex<Vec<(extern "C" fn(), Weak<Hook>)>> = Mutex::new(Vec::new());
++    let mut hooks = HOOKS.lock().unwrap_or_else(|err| err.into_inner());
++    hooks.retain(|(_, hook)| hook.strong_count() != 0);
++    for (registered, hook) in hooks.iter() {
++        if std::ptr::fn_addr_eq(*registered, start) {
++            if let Some(live) = hook.upgrade() {
++                return live;
++            }
++        }
++    }
++    let hook: Arc<Hook> = Arc::new(move || start());
++    hooks.push((start, Arc::downgrade(&hook)));
++    hook
++}
++
+ /// # Safety
+ /// `loader` and `cache` are C strings.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn nmb_device_open(loader: *const c_char, cache: *const c_char) -> *mut NmbDevice {
++    // SAFETY: unchanged loader/cache contract, with default worker scheduling.
++    unsafe { nmb_device_open_with_worker_start(loader, cache, None) }
++}
++
++/// As `nmb_device_open`; `worker_start` is a process-lifetime, thread-safe callback.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn nmb_device_open_with_worker_start(loader: *const c_char, cache: *const c_char, worker_start: Option<extern "C" fn()>) -> *mut NmbDevice {
+     guard(std::ptr::null_mut(), || {
+         if loader.is_null() || cache.is_null() {
+             return Err("loader and cache are required".into());
+@@ -263,6 +290,7 @@ pub unsafe extern "C" fn nmb_device_open(loader: *const c_char, cache: *const c_
+         // SAFETY: the caller's contract.
+         let (loader, cache) = unsafe { (CStr::from_ptr(loader), CStr::from_ptr(cache)) };
+         let mut options = DeviceOptions::default();
++        options.worker_start = worker_start.map(worker_start_hook);
+         options.loader = Some(PathBuf::from(loader.to_string_lossy().into_owned()));
+         options.shader_cache = metal2vulkan_runtime::ShaderCacheOptions::in_directory(cache.to_string_lossy().into_owned());
+         options.messages = Some(MessageSink::new(observe_message));

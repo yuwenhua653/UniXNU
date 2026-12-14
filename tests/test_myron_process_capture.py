@@ -54,7 +54,25 @@ with tempfile.TemporaryDirectory() as tmp:
             main=main.replace('strstr(live.rows[5],"STKS#1 x2 p-1")','strstr(live.rows[5],"STKS kern st=")&&strstr(live.rows[6],"STKS#1 x2 p-1")')
             prefix+='#define VM_KERNEL_UNSLIDE(x) (x)\n#define VM_KERNEL_UNSLIDE_OR_PERM(x) (x)\n'
 
+            # Match the two guarded task fields in the pinned XNU task.h.
+            prefix=prefix.replace('struct task {bool busy;', 'struct task {bool busy, frozen, changing_freeze_state;')
             checks=r"""
+ {
+  setup(1);image_present=true;
+  struct space frozen_space={.owner=&task};task.itk_space=&frozen_space;
+  for(unsigned flags=1;flags<=3;++flags) {
+   task.frozen=(flags&1)!=0;task.changing_freeze_state=(flags&2)!=0;
+   boot_ui_trace_begin();boot_ui_trace_task(&task,4,330,"Preferences",0x25f8000);boot_ui_trace_publish();
+   assert(!task.busy && interrupts && !map.refs && !frozen_space.refs);
+   assert(!published.threads && !published_main[3].pid && !settings_runs[0].count);
+  }
+  task.frozen=false;task.changing_freeze_state=false;
+  boot_ui_trace_begin();boot_ui_trace_task(&task,4,330,"Preferences",0x25f8000);boot_ui_trace_publish();
+  assert(!task.busy && interrupts && !map.refs && !frozen_space.refs);
+  assert(published.threads==1 && settings_runs[0].pid==330 && settings_runs[0].count==1);
+  assert(settings_runs[0].image==0x118ce8000);
+  memset(settings_runs,0,sizeof(settings_runs));
+ }
  {
   struct bt_main settings={0}; struct bt_hotrow active={0};
   char history[40][120]; const uint64_t base=10000;

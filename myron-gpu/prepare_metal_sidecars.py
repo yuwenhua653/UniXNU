@@ -16,8 +16,7 @@ ORIGINAL_MODULES = (
 # Repacking changes the archive digest even when the signed binaries are identical.
 # Keep transport pins in one place and check the build and binary identities below.
 CONTRACT = json.loads(Path(__file__).with_name('metal-addon-contract.json').read_text())
-COMPONENT = dict(run=45925023720,commit='80b1c03cfa826cc34f8e06b93d7bebd4eae40f82',
- artifact_sha256=CONTRACT['component']['artifact_sha256'])
+COMPONENT = CONTRACT['component']
 DATA_HELPER = {
     'run': 46138629408,
     'commit': '04e7cd30dfc27121a76da657e8a270df7cce3252',
@@ -131,8 +130,11 @@ def addon(files):
  return b'NGPUADD2'+struct.pack('<IIQ',len(files),0,24+len(body))+body
 
 
-def verified_files(archive,helper_archive):
- report=audit(archive,COMPONENT['artifact_sha256'])
+def verified_files(archive,helper_archive,component=None):
+ component = COMPONENT if component is None else component
+ report=audit(archive,component['artifact_sha256'])
+ require(report['source_manifest_sha256']==component.get('source_manifest_sha256'),
+         'Component is not bound to the approved resolved Metal sources')
  require(bool(helper_archive),'Pinned Data helper artifact required')
  helper_files=data_helper(helper_archive)
  files={}
@@ -149,13 +151,14 @@ def verified_files(archive,helper_archive):
  return report,files
 
 
-def prepare(archive,original_path,out,helper_archive=None):
- report,files=verified_files(archive,helper_archive or os.environ.get('MYRON_DATA_HELPER_ARTIFACT'))
+def prepare(archive,original_path,out,helper_archive=None,*,component=None):
+ component = COMPONENT if component is None else component
+ report,files=verified_files(archive,helper_archive or os.environ.get('MYRON_DATA_HELPER_ARTIFACT'),component)
  original=original_path.read_bytes()
  hashes=[x['cdhash'] for x in report['images'].values()]+[DATA_HELPER['cdhash'],DATA_HELPER['earlyboot_cdhash']]
  trust=owner_trust(original,hashes)
  blob=addon(files)
- result=dict(format=1,target='iPhone12,1/24A446',component=COMPONENT,
+ result=dict(format=1,target='iPhone12,1/24A446',component=component,
   images=report['images'],original_trust_sha256=ORIGINAL_SHA,
   original_modules=list(ORIGINAL_MODULES),original_modules_unchanged=True,
   owner_cdhashes=sorted(hashes),owner_constraint_categories=owner_categories(hashes),data_helper=DATA_HELPER,

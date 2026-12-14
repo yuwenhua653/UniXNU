@@ -7,6 +7,11 @@ CPU_KEYS = {'cpus', 'cpumask', 'sheng-smp', 'sheng-smp-gic', 'armcpu-self-ipi', 
 DUAL_ID = 'myron27-startup-probe'
 SINGLE_ID = 'myron27-single-cpu'
 TRACE_ID = 'myron27-dual-trace'
+POSTER_ARG = 'myron-poster-dir-class=1'
+
+
+def poster_args(line):
+    return [arg for arg in line.split() if arg.partition('=')[0] == 'myron-poster-dir-class']
 
 
 def control_args(line):
@@ -34,10 +39,15 @@ def verify_cpu_menu(menu):
         raise ValueError('Expected a five-second dual-CPU default')
     if dual['id'] != DUAL_ID or dual['type'] != 'xnu' or tools.get('id') != 'myron27-tools' or tools.get('action') != 'tools':
         raise ValueError('Unexpected boot entries')
-    if single != single_entry(dual) or trace != trace_entry(dual):
+    # Keep the ordinary dual-core entry as the only opt-in. Reconstruct the
+    # common arguments exactly so comparison entries cannot inherit its flag.
+    if poster_args(dual['args']) != [POSTER_ARG] or not dual['args'].endswith(' ' + POSTER_ARG):
+        raise ValueError('Expected one PosterBoard option on the default entry')
+    base = dict(dual, args=dual['args'].removesuffix(' ' + POSTER_ARG))
+    if single != single_entry(base) or trace != trace_entry(base):
         raise ValueError('CPU entries changed an unrelated boot input')
-    if len(trace['args'].encode('ascii')) > 1000:
-        raise ValueError('Boot trace arguments exceed the payload limit')
+    if any(len(entry['args'].encode('ascii')) > 1000 for entry in (dual, single, trace)):
+        raise ValueError('Boot arguments exceed the payload limit')
 
 
 def verify_root_menu(menu, kernel_args, *, startup_probe):
@@ -69,9 +79,11 @@ def add_control(text):
     original = menu['entry'][0]
     if original['id'] != 'myron27-kernel' or original['type'] != 'xnu':
         raise ValueError('Missing normal root entry')
+    if poster_args(original['args']):
+        raise ValueError('PosterBoard option cannot be shared across the menu')
     dual = dict(original, id=DUAL_ID, title='iOS 27 - 4 GiB / 2 CPUs')
     header = header.replace('timeout = -1', 'timeout = 5').replace('"myron27-kernel"', json.dumps(DUAL_ID))
-    entries = [dual, single_entry(dual), trace_entry(dual)]
+    entries = [dict(dual, args=dual['args'] + ' ' + POSTER_ARG), single_entry(dual), trace_entry(dual)]
     result = header + ''.join('[[entry]]\n' + ''.join(f'{key} = {json.dumps(value)}\n' for key, value in entry.items())
                               for entry in entries) + '[[entry]]\n' + tools
     verify_cpu_menu(tomllib.loads(result))

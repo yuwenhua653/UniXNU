@@ -8,8 +8,13 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 BASE_SNAPSHOT = 'c81874564a4ff9e09ec6144d8603f05bbda37da32ea3ed6fd88a568108897b32'
-PROFILE_SNAPSHOT = '583596faff991558e745ceee8f5f58fd6b1137c860ac6c8f0539043cc4f65cf4'
-PUBLISHER_FILES = ('MemoryWindow.h', 'BootMemory.c', 'MyronBootManagerLib.c')
+PROFILE_SNAPSHOT = 'c326b4327b2da832ba42b66bc79c266ec7f554472e7676d865e77e653dd8bbf7'
+BOARD_FILES = (
+    'Library/MyronBootManagerLib/MemoryWindow.h',
+    'Library/MyronBootManagerLib/BootMemory.c',
+    'Library/MyronBootManagerLib/MyronBootManagerLib.c',
+    'Library/MyronPlatformSecLib/StockDisplay.c',
+)
 
 
 def stage_menu_firmware(device):
@@ -27,20 +32,19 @@ def apply(root):
     if hashlib.sha256(raw).hexdigest() != BASE_SNAPSHOT:
         raise ValueError('Unrecognized myron Mu source snapshot')
     firmware = json.loads(raw)
-    directory = Path('Library/MyronBootManagerLib')
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
-        (work / directory).mkdir(parents=True)
-        for name in PUBLISHER_FILES:
-            rel = directory / name
-            row = firmware['files']['Platforms/Xiaomi/myronPkg/' + str(rel)]
-            (work / rel).write_bytes(row['content'].encode())
-        subprocess.run(['patch', '-s', '-F', '0', '-p1', '-i', str(HERE / 'myron-memory-publisher.patch')],
-                       cwd=work, check=True)
-        for name in PUBLISHER_FILES:
-            rel = directory / name
-            content = (work / rel).read_bytes()
-            row = firmware['files']['Platforms/Xiaomi/myronPkg/' + str(rel)]
+        for name in BOARD_FILES:
+            source = work / name
+            source.parent.mkdir(parents=True, exist_ok=True)
+            row = firmware['files']['Platforms/Xiaomi/myronPkg/' + name]
+            source.write_bytes(row['content'].encode())
+        for patch in ('myron-memory-publisher.patch', 'myron-stock-display.patch'):
+            subprocess.run(['patch', '-s', '--batch', '-F', '0', '-p1', '-i', str(HERE / patch)],
+                           cwd=work, check=True)
+        for name in BOARD_FILES:
+            content = (work / name).read_bytes()
+            row = firmware['files']['Platforms/Xiaomi/myronPkg/' + name]
             row.update(content=content.decode(), sha256=hashlib.sha256(content).hexdigest())
     new_snapshot = (json.dumps(firmware, indent=2) + '\n').encode()
     if hashlib.sha256(new_snapshot).hexdigest() != PROFILE_SNAPSHOT:

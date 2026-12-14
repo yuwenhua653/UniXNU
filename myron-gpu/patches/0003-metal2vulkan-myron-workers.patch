@@ -1,0 +1,203 @@
+diff --git a/crates/metal2vulkan-runtime/src/command_buffer/completion.rs b/crates/metal2vulkan-runtime/src/command_buffer/completion.rs
+index 39f2e651..c448694a 100644
+--- a/crates/metal2vulkan-runtime/src/command_buffer/completion.rs
++++ b/crates/metal2vulkan-runtime/src/command_buffer/completion.rs
+@@ -340,7 +340,15 @@ impl Waited {
+ impl Completion {
+     /// Start the waiters of a device with `queues` `VkQueue`s, one per `VkQueue`; refused when the
+     /// host cannot start one.
++    #[cfg(test)]
+     pub(crate) fn start(queues: usize) -> Result<Completion, Error> {
++        Self::start_with_worker(queues, None)
++    }
++
++    pub(crate) fn start_with_worker(
++        queues: usize,
++        worker_start: Option<Arc<dyn Fn() + Send + Sync>>,
++    ) -> Result<Completion, Error> {
+         let watch = Arc::new(Watch {
+             pending: Mutex::new(Pending {
+                 queues: (0..queues).map(|_| VecDeque::new()).collect(),
+@@ -376,9 +384,15 @@ impl Completion {
+         let spawned: std::io::Result<()> = (|| {
+             for queue in 0..queues {
+                 let watch = Arc::clone(&watch);
++                let worker_start = worker_start.clone();
+                 let waiter = exit_guard::spawn_user_interactive(
+                     std::thread::Builder::new().name(format!("metal2vulkan-queue-wait-{queue}")),
+-                    move || wait_for_queue(&watch, queue),
++                    move || {
++                        if let Some(setup) = worker_start {
++                            setup();
++                        }
++                        wait_for_queue(&watch, queue)
++                    },
+                 )?;
+                 lock(&completion.threads).push(waiter);
+             }
+diff --git a/crates/metal2vulkan-runtime/src/device/adopt.rs b/crates/metal2vulkan-runtime/src/device/adopt.rs
+index 78363970..246fd6e6 100644
+--- a/crates/metal2vulkan-runtime/src/device/adopt.rs
++++ b/crates/metal2vulkan-runtime/src/device/adopt.rs
+@@ -322,6 +322,7 @@ impl Device {
+         let memory_reads = MemoryReads::of(family, named);
+         let extensions = raw.device_extensions.clone();
+         let parts = Parts {
++            worker_start: None,
+             instance: Arc::new(InstanceShared {
+                 entry,
+                 raw: instance,
+diff --git a/crates/metal2vulkan-runtime/src/device/create.rs b/crates/metal2vulkan-runtime/src/device/create.rs
+index b8cd3d31..172a8293 100644
+--- a/crates/metal2vulkan-runtime/src/device/create.rs
++++ b/crates/metal2vulkan-runtime/src/device/create.rs
+@@ -64,6 +64,11 @@ use std::sync::{Arc, Mutex, Weak};
+ #[non_exhaustive]
+ #[derive(Clone)]
+ pub struct DeviceOptions {
++    /// Run on the submission scheduler and each queue completion thread before
++    /// processing work. The callback must return promptly and never reenter the
++    /// device. None retains the runtime's normal thread policy.
++    pub worker_start: Option<Arc<dyn Fn() + Send + Sync>>,
++
+     /// The policy each device's compile device is made with, and whose
+     /// `recommended_enables` each device enables.
+     pub policy: DevicePolicy,
+@@ -403,6 +408,7 @@ impl std::fmt::Debug for DeviceOptions {
+     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+         // Every field is named, so a field added later is written here or this fails to compile.
+         let DeviceOptions {
++            worker_start,
+             policy,
+             layers,
+             layer_settings,
+@@ -438,7 +444,8 @@ impl std::fmt::Debug for DeviceOptions {
+             view_facts,
+         } = self;
+         let mut out = f.debug_struct("DeviceOptions");
+-        out.field("policy", policy)
++        out.field("worker_start", &worker_start.is_some())
++            .field("policy", policy)
+             .field("layers", layers)
+             .field("layer_settings", layer_settings)
+             .field("instance_extensions", instance_extensions)
+@@ -490,6 +497,7 @@ impl Default for DeviceOptions {
+     fn default() -> DeviceOptions {
+         // Every field is named, so a field added later is written here or this fails to compile.
+         DeviceOptions {
++            worker_start: None,
+             policy: Default::default(),
+             layers: Default::default(),
+             layer_settings: Default::default(),
+@@ -2566,6 +2574,7 @@ pub(super) fn create_on(
+     let reserved = plan.reserved.len();
+     let plan_reserved = plan.reserved.clone();
+     let parts = Parts {
++        worker_start: options.worker_start.clone(),
+         instance: Arc::clone(instance),
+         physical,
+         raw,
+@@ -2785,6 +2794,7 @@ pub(crate) fn live_devices_with(options: &DeviceOptions) -> usize {
+ fn same_options(a: &DeviceOptions, b: &DeviceOptions) -> bool {
+     // Every field is named, so a field added later is compared or this fails to compile.
+     let DeviceOptions {
++        worker_start,
+         policy,
+         layers,
+         layer_settings,
+@@ -2819,7 +2829,13 @@ fn same_options(a: &DeviceOptions, b: &DeviceOptions) -> bool {
+         #[cfg(test)]
+         view_facts,
+     } = a;
+-    let same = *policy == b.policy
++    let same_worker = match (worker_start, &b.worker_start) {
++        (None, None) => true,
++        (Some(left), Some(right)) => Arc::ptr_eq(left, right),
++        _ => false,
++    };
++    let same = same_worker
++        && *policy == b.policy
+         && *layers == b.layers
+         && *layer_settings == b.layer_settings
+         && *instance_extensions == b.instance_extensions
+diff --git a/crates/metal2vulkan-runtime/src/device/mod.rs b/crates/metal2vulkan-runtime/src/device/mod.rs
+index 8814ee4a..184221b6 100644
+--- a/crates/metal2vulkan-runtime/src/device/mod.rs
++++ b/crates/metal2vulkan-runtime/src/device/mod.rs
+@@ -2249,6 +2249,7 @@ pub(crate) fn allocate_command_buffers(
+ 
+ /// The parts [`DeviceShared`] is built from, by `create.rs` and `adopt.rs` alike.
+ pub(super) struct Parts {
++    pub(super) worker_start: Option<Arc<dyn Fn() + Send + Sync>>,
+     pub(super) instance: Arc<InstanceShared>,
+     pub(super) physical: vk::PhysicalDevice,
+     pub(super) raw: ash::Device,
+@@ -2408,6 +2409,7 @@ impl Device {
+     /// the runtime owns is destroyed.
+     unsafe fn assemble(parts: Parts) -> Result<Device, Error> {
+         let Parts {
++            worker_start,
+             instance,
+             physical,
+             raw,
+@@ -2514,10 +2516,11 @@ impl Device {
+         // (`batch_order.rs`).
+         let by_ends = crate::batch_order::by_ends(compile.policy(), description.driver_id);
+         let threads =
+-            Contexts::start(contexts::device_limit()).and_then(|contexts| match Completion::start(
++            Contexts::start(contexts::device_limit()).and_then(|contexts| match Completion::start_with_worker(
+                 queue_places.len(),
++                worker_start.clone(),
+             ) {
+-                Ok(completion) => match Scheduler::start(queue_places.len(), by_ends) {
++                Ok(completion) => match Scheduler::start_with_worker(queue_places.len(), by_ends, worker_start) {
+                     Ok(scheduler) => Ok((contexts, completion, scheduler)),
+                     Err(error) => {
+                         completion.stop();
+diff --git a/crates/metal2vulkan-runtime/src/scheduler/mod.rs b/crates/metal2vulkan-runtime/src/scheduler/mod.rs
+index 41548db5..e54bc2d4 100644
+--- a/crates/metal2vulkan-runtime/src/scheduler/mod.rs
++++ b/crates/metal2vulkan-runtime/src/scheduler/mod.rs
+@@ -952,7 +952,16 @@ impl Scheduler {
+     /// Start the thread of a device with `queues` `VkQueue`s, whose batches each end with
+     /// `Barrier::to_all` where `by_ends` (`batch_order.rs`); refused when the host cannot start
+     /// one.
++    #[cfg(test)]
+     pub(crate) fn start(queues: usize, by_ends: bool) -> Result<Scheduler, Error> {
++        Self::start_with_worker(queues, by_ends, None)
++    }
++
++    pub(crate) fn start_with_worker(
++        queues: usize,
++        by_ends: bool,
++        worker_start: Option<Arc<dyn Fn() + Send + Sync>>,
++    ) -> Result<Scheduler, Error> {
+         let shared = Arc::new(SchedulerShared {
+             inbox: Inbox::new(State {
+                 order: Order::default(),
+@@ -995,7 +1004,12 @@ impl Scheduler {
+             let shared = Arc::clone(&shared);
+             exit_guard::spawn_user_interactive(
+                 std::thread::Builder::new().name("metal2vulkan-scheduler".into()),
+-                move || run(&shared),
++                move || {
++                    if let Some(setup) = worker_start {
++                        setup();
++                    }
++                    run(&shared)
++                },
+             )
+             .map_err(|_| Error::OutOfMemory(MemoryKind::Host))?
+         };
+diff --git a/crates/metal2vulkan/tests/api_signatures.tsv b/crates/metal2vulkan/tests/api_signatures.tsv
+index 0a27e584..29e3f493 100644
+--- a/crates/metal2vulkan/tests/api_signatures.tsv
++++ b/crates/metal2vulkan/tests/api_signatures.tsv
+@@ -2265,6 +2265,7 @@ field	metal2vulkan-runtime::DeviceOptions.withheld_extensions	pub withheld_exten
+ field	metal2vulkan-runtime::DeviceOptions.withheld_features	pub withheld_features: BTreeSet<VkFeature>
+ field	metal2vulkan-runtime::DeviceOptions.withhold_generated_commands	pub withhold_generated_commands: bool
+ field	metal2vulkan-runtime::DeviceOptions.withhold_view_reinterpretation	pub withhold_view_reinterpretation: bool
++field	metal2vulkan-runtime::DeviceOptions.worker_start	pub worker_start: Option<Arc<dyn Fn() + Send + Sync>>
+ field	metal2vulkan-runtime::DeviceProperties.api_version	pub api_version: ApiVersion
+ field	metal2vulkan-runtime::DeviceProperties.argument_buffers_support	pub argument_buffers_support: ArgumentBuffersTier
+ field	metal2vulkan-runtime::DeviceProperties.description	pub description: DeviceDescription

@@ -150,9 +150,10 @@ def prepare(refs, native_refs, out, download=False):
                     str(out/'drivers/AdrenoMetal')], check=True)
     # Backport the render-server scheduling and callback changes onto this
     # ABI. Apply to the clone only. Refuse stale offsets or a missing hunk.
-    frontend_patch = ROOT/'myron-gpu/patches/0004-adrenometal-myron-compositor.patch'
-    subprocess.run(['git', '-C', out/'drivers/AdrenoMetal', 'apply', '--check', frontend_patch], check=True)
-    subprocess.run(['git', '-C', out/'drivers/AdrenoMetal', 'apply', frontend_patch], check=True)
+    for name in ('0004-adrenometal-myron-compositor.patch', '0005-adrenometal-myron-iosurface.patch'):
+        frontend_patch = ROOT/'myron-gpu/patches'/name
+        subprocess.run(['git', '-C', out/'drivers/AdrenoMetal', 'apply', '--check', frontend_patch], check=True)
+        subprocess.run(['git', '-C', out/'drivers/AdrenoMetal', 'apply', frontend_patch], check=True)
     for name in ('NativeAdreno', 'AdrenoPM4'):
         prefix = 'drivers/NativeAdreno' if name == 'NativeAdreno' else 'kits/AdrenoPM4'
         for source in (native_refs/name).iterdir():

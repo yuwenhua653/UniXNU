@@ -59,6 +59,12 @@ struct {
  char pbf[64],report2[64],report[64];unsigned reports=0,inflight=0,inflight_since_calls=0,calls=0,
   last_selector=0,last_status=0,closes=0;
 } native_adreno_metal_diag;
+uint32_t myron_gpu_short_polls[2];
+uint64_t mockTime=0,readyAt=0;
+unsigned pollCount=0,pauseCount=0,idleCount=0;
+void IODelay(unsigned us){assert(!holding && us>0 && us<=100 && !pauseCount);mockTime+=us;++pauseCount;}
+uint64_t getTime(void*){return mockTime;}
+int slowPause(void*){assert(!holding);++idleCount;mockTime+=1000;return 0;}
 uint64_t native_adreno_wait_outer[4];uint32_t native_adreno_view_kept=0,native_adreno_export_stats[4];
 enum {NativeAdrenoHandoffBase=0x7000,NativeAdrenoHandoffLast=0x7003,NativeAdrenoExportMethod=0x7100,
  NativeAdrenoExportMaxPiece=3968,NativeAdrenoMaxClients=4};
@@ -74,7 +80,11 @@ public:
  IOReturn importBo(const NativeAdrenoAbiBoImport*,void*t,NativeAdrenoAbiBoAllocReply *r){
   assert(holding);++imports;task=t;r->handle=23;return 0;
  }
- IOReturn dispatch(unsigned m,const void*,size_t,void*,size_t,const Clock*){
+ IOReturn dispatch(unsigned m,const void *input,size_t,void*,size_t,const Clock*){
+  if(m==NativeAdrenoMethodWaitFence) {
+   assert(holding && static_cast<const NativeAdrenoAbiWaitFence*>(input)->timeout_ns==0);
+   ++pollCount;return mockTime>=readyAt?kIOReturnSuccess:kIOReturnTimeout;
+  }
   assert(holding);++dispatches;if(m==NativeAdrenoMethodBoFree)++frees;return 0;
  }
  uint64_t windowPeak(){return 4096;}
@@ -100,6 +110,23 @@ METHODS
 CLOSE
 int main(){
  AGXDeviceUserClient c;
+ g.clock={nullptr,getTime,slowPause};
+ auto wait=[&](uint64_t timeout,uint64_t completion){
+  mockTime=pauseCount=pollCount=idleCount=0;readyAt=completion;
+  NativeAdrenoAbiWaitFence w{7,timeout};
+  auto status=c.run(NativeAdrenoMethodWaitFence,&w,sizeof(w),nullptr,0);
+  assert(w.timeout_ns==timeout && !holding);
+  return status;
+ };
+ assert(wait(0,1)==kIOReturnTimeout && pollCount==1 && !pauseCount && !idleCount);
+ assert(wait(1000000,0)==0 && pollCount==1 && !pauseCount && !idleCount);
+ assert(wait(1000000,75)==0 && pollCount==2 && pauseCount==1 && mockTime==100 && !idleCount);
+ assert(wait(1000000,777)==0 && pollCount==3 && pauseCount==1 && mockTime==1100 && idleCount==1);
+ assert(wait(25000,30)==kIOReturnTimeout && pollCount==2 && mockTime==25 && !idleCount);
+ assert(wait(2500000,5000)==kIOReturnTimeout && mockTime==3100 && idleCount==3 && pauseCount==1);
+ assert(myron_gpu_short_polls[0]==4 && myron_gpu_short_polls[1]==1);
+ g.clock={};
+ puts("PASS: real GPU dispatch, zero timeout, one short recheck, subsequent sleeps, no lock during wait");
  assert(!c.run(NativeAdrenoMethodBoCpuMap,nullptr,0,nullptr,0) && c.counters.cpu==1);
  c.view_error_=kIOReturnBusy;
  assert(c.run(NativeAdrenoMethodBoCpuMap,nullptr,0,nullptr,0)==kIOReturnBusy && c.counters.cpu==1);

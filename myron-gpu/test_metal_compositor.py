@@ -342,6 +342,71 @@ def section(src, begin, end):
     return src[first:src.index(end, first)]
 
 
+def check_iosurface(root, cxx):
+    """Run the resolved target methods and the dynamic count override as C++."""
+    import json
+    metal = root/'drivers/AdrenoMetal'
+    source = (metal/'NativeBridgeMetalFrontend.mm').read_text()
+    recipe = (root/'scripts/build-adreno-metal-plugin.py').read_text()
+    pin = json.loads((root/'scripts/data/gpu-metal-vulkan-inputs.json').read_text())
+    if pin['translator']['commit'] != '46e7cc96a284150bdf19b4a6a7890b0a8bc0ef71':
+        raise ValueError('Review IOSurface row and offset validation in the new runtime')
+    if "'-DNATIVE_MYRON_IPHONE27=1'" not in recipe:
+        raise ValueError('Missing target macro for the IOSurface methods')
+    # Class methods copied from NBDeviceMethods win over class_addMethod.
+    # Exercise both that path and the dynamic fallback with the same pitches.
+    methods = section(source, '@implementation NBDeviceMethods\n', '\n@end')
+    direct = section(methods, '- (NSUInteger)iosurfaceTextureAlignmentBytes', '\n#else')
+    names = ('iosurfaceTextureAlignmentBytes', 'iosurfaceReadOnlyTextureAlignmentBytes')
+    for name in names:
+        direct = direct.replace('- (NSUInteger)' + name, 'NSUInteger ' + name + '()')
+    policy = section(source, 'static constexpr NSUInteger kMyronIOSurfaceRowAlignment=', '\n#endif')
+    installer = section(source, 'static void installAnswers(Class cls) {', '   gAnswers[sel]=value;')
+    override = section(installer, '   if(kind==NMB_ANSWER_COUNT)value=myronSurfaceCount', '\n#endif')
+    fixture = r'''
+#include <cassert>
+#include <cstdint>
+#include <cstring>
+using NSUInteger=uint64_t;
+enum {NMB_ANSWER_COUNT=1,NMB_ANSWER_FLAG=2};
+POLICY
+DIRECT
+uint64_t installed(int kind,const char *name,uint64_t value) {
+OVERRIDE
+ return value;
+}
+int main(){
+ assert(iosurfaceTextureAlignmentBytes()==16);
+ assert(iosurfaceReadOnlyTextureAlignmentBytes()==16);
+ const char *surface[]={"iosurfaceTextureAlignmentBytes","iosurfaceReadOnlyTextureAlignmentBytes"};
+ const char *other[]={"minimumLinearTextureAlignmentForPixelFormat:","linearTextureAlignmentBytes",
+  "deviceLinearTextureAlignmentBytes","deviceLinearReadOnlyTextureAlignmentBytes",
+  "minimumTextureBufferAlignmentForPixelFormat:","iosurfaceTextureAlignmentBytes2"};
+ const unsigned device[]={16,64,256,512};
+ for(auto hw:device){
+  for(auto name:surface){
+   assert(installed(NMB_ANSWER_COUNT,name,hw)==16);
+   assert(installed(NMB_ANSWER_FLAG,name,hw)==hw);
+  }
+  for(auto name:other)assert(installed(NMB_ANSWER_COUNT,name,hw)==hw);
+ }
+ struct Pitch {unsigned width,height,row;} glyphs[]={{72,52,288},{36,26,160},{38,38,160},{68,68,272}};
+ for(auto g:glyphs){
+  assert(g.row>=g.width*4 && g.row%64!=0 && g.height);
+  assert(!(g.row%iosurfaceTextureAlignmentBytes()));
+  assert(!(g.row%iosurfaceReadOnlyTextureAlignmentBytes()));
+ }
+ assert(284%iosurfaceTextureAlignmentBytes()!=0);
+}
+'''.replace('POLICY',policy).replace('DIRECT',direct).replace('OVERRIDE',override)
+    with tempfile.TemporaryDirectory(prefix='myron-surface-') as tmp:
+        src=Path(tmp)/'surface.cpp'
+        src.write_text(fixture)
+        subprocess.run([cxx,'-std=c++17','-Wall','-Wextra','-Werror',src,'-o',src.with_suffix('')],check=True)
+        subprocess.run([src.with_suffix('')],check=True)
+    print('PASS myron IOSurface selectors and dynamic counts, 288/160/272 B pitches, unchanged linear queries')
+
+
 def test(root, out, cxx, rustc, objc):
     metal = root/'drivers/AdrenoMetal' if (root/'drivers/AdrenoMetal').is_dir() else root
     s = (metal/'NativeBridgeMetalFrontend.mm').read_text()
@@ -402,6 +467,10 @@ if __name__ == '__main__':
     parser.add_argument('--cxx', default='clang++')
     parser.add_argument('--rustc', default='rustc')
     parser.add_argument('--objc', action='store_true', help='Linux GNU libobjc with clang++')
+    parser.add_argument('--iosurface-only', action='store_true', help='Only the staged iOS 27 row alignment checks')
     args = parser.parse_args()
+    if args.iosurface_only:
+        check_iosurface(args.tree.resolve(),args.cxx)
+        raise SystemExit(0)
     with tempfile.TemporaryDirectory(prefix='myron-compositor-') as temp:
         test(args.tree.resolve(), Path(temp), args.cxx, args.rustc, args.objc)

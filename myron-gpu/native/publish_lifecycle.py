@@ -111,7 +111,9 @@ def patch(text, replace):
     text = replace(text, '''    if(refusal) {
         connection->release();''', '''    if(refusal) {
         discard();''')
-    return patch_views(text, replace)
+    text = patch_views(text, replace)
+    text = patch_single_range(text, replace)
+    return patch_poll(text, replace)
 
 
 def patch_views(text, replace):
@@ -122,7 +124,7 @@ def patch_views(text, replace):
                    '''struct NativeAdrenoClientRecord native_adreno_client_log[8];
 struct MyronViewStats {uint32_t cpu,created,reused,failed,last,bytes,spans,ms;};
 static MyronViewStats myron_gpu_view_log[8];
-static uint32_t myron_gpu_failure_ms[4];''')
+static uint32_t myron_gpu_failure_ms[4],myron_gpu_short_polls[2];''')
     text = replace(text, '    char name_[20]{};', '''    char name_[20]{};
     MyronViewStats *view_stats_=nullptr;  // same lifetime as the static owner row, under g.lock''')
     text = replace(text, 'if(NativeAdrenoClientRecord *record=clientRecord(name_))record->slot=slot;',
@@ -164,4 +166,56 @@ static uint32_t myron_gpu_failure_ms[4];''')
                             __atomic_store_n(&myron_gpu_failure_ms[&entry-native_adreno_client_text],ms,__ATOMIC_RELAXED);
                             line=entry.text;break;
                         }''')
+    return text
+
+
+def patch_single_range(text, replace):
+    # The physical one-span case is the common path for an early pool BO.
+    # XNU withAddressRange uses one stack range, with the same descriptor
+    # type, cache policy and ownership rules as withAddressRanges.
+    text = replace(text, '''            IOAddressRange *ranges=IONewData(IOAddressRange,count);
+            if(!ranges)status=kIOReturnNoMemory;
+            else {
+                for(size_t i=0;i<count;++i)ranges[i]={backing->spans()[i].physical,backing->spans()[i].bytes};
+                IOMemoryDescriptor *descriptor=IOMemoryDescriptor::withAddressRanges(ranges,(UInt32)count,
+                    static_cast<IOOptionBits>(kIODirectionInOut)|static_cast<IOOptionBits>(kIOMemoryTypePhysical64),nullptr);
+                IODeleteData(ranges,IOAddressRange,count);''', '''            IOAddressRange *ranges=nullptr;
+            if(count!=1)ranges=IONewData(IOAddressRange,count);
+            if(count!=1 && !ranges)status=kIOReturnNoMemory;
+            else {
+                const IOOptionBits flags=static_cast<IOOptionBits>(kIODirectionInOut)|static_cast<IOOptionBits>(kIOMemoryTypePhysical64);
+                IOMemoryDescriptor *descriptor=nullptr;
+                if(count==1) {
+                    const auto &span=backing->spans()[0];
+                    descriptor=IOMemoryDescriptor::withAddressRange(span.physical,span.bytes,flags,nullptr);
+                } else {
+                    for(size_t i=0;i<count;++i)ranges[i]={backing->spans()[i].physical,backing->spans()[i].bytes};
+                    descriptor=IOMemoryDescriptor::withAddressRanges(ranges,(UInt32)count,flags,nullptr);
+                    IODeleteData(ranges,IOAddressRange,count);
+                }''')
+    return text
+
+
+def patch_poll(text, replace):
+    # Only the userspace WaitFence loop releases the GPU gate between polls.
+    # Leave the boot and in-lock waits on their original board callbacks.
+    text = replace(text, '''        uint64_t waited=0;
+        for(;;) {''', '''        uint64_t waited=0;
+        bool triedEarly=false,checkEarly=false;
+        for(;;) {''')
+    text = replace(text, '''            if(status!=kIOReturnTimeout || waited>=timeout_us)break;
+            native_adreno_wait_outer[2]=native_adreno_wait_outer[2]+1;
+            if(!g.clock.idle || g.clock.idle(g.clock.cookie))break;''', '''            if(checkEarly && status==kIOReturnSuccess)
+                __atomic_fetch_add(&myron_gpu_short_polls[1],1u,__ATOMIC_RELAXED);
+            checkEarly=false;
+            if(status!=kIOReturnTimeout || waited>=timeout_us || !g.clock.idle)break;
+            native_adreno_wait_outer[2]=native_adreno_wait_outer[2]+1;
+            const uint64_t left=timeout_us-waited;
+            // One short recheck outside the gate, bounded by the remaining
+            // budget. All later pauses use the original sleep callback.
+            if(!triedEarly) {
+                triedEarly=true;checkEarly=true;
+                __atomic_fetch_add(&myron_gpu_short_polls[0],1u,__ATOMIC_RELAXED);
+                IODelay(left<100?unsigned(left):100u);
+            } else if(g.clock.idle(g.clock.cookie))break;''')
     return text

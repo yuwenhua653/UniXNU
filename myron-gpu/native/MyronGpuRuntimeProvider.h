@@ -33,6 +33,7 @@ extern "C" void myron_gpu_runtime(MyronGpuRuntime *out)
     static_assert(sizeof(out->views)==sizeof(myron_gpu_view_log),"view diagnostic layout");
     memcpy(out->views,myron_gpu_view_log,sizeof(out->views));
     for(unsigned i=0;i<4;++i)out->failure_ms[i]=__atomic_load_n(&myron_gpu_failure_ms[i],__ATOMIC_RELAXED);
+    for(unsigned i=0;i<2;++i)out->short_polls[i]=__atomic_load_n(&myron_gpu_short_polls[i],__ATOMIC_RELAXED);
     memcpy(out->owners,native_adreno_client_log,sizeof(out->owners));
     memcpy(out->failures,native_adreno_client_text,sizeof(out->failures));
     if(g.ring){

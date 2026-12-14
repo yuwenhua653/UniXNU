@@ -1,0 +1,35 @@
+diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
+index fff4070..f53906b 100644
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -4618,2 +4618,13 @@ static bool pipelineArchives(NSArray *list,std::vector<NmbBinaryArchive *> &arch
+ @end
++#if defined(NATIVE_MYRON_IPHONE27)
++// The 46e7cc96 runtime checks ordinary IOSurface planes at 16 bytes
++// (linear_plan::plan_iosurface_plane) and shadows tighter device layouts.
++// Keep this separate from the in-place pitch of textures over MTLBuffer.
++static constexpr NSUInteger kMyronIOSurfaceRowAlignment=16;
++static uint64_t myronSurfaceCount(const char *name,uint64_t value) {
++ if(!strcmp(name,"iosurfaceTextureAlignmentBytes") ||
++    !strcmp(name,"iosurfaceReadOnlyTextureAlignmentBytes"))return kMyronIOSurfaceRowAlignment;
++ return value;
++}
++#endif
+ static void fillBaseLimits(id device);
+@@ -4628,2 +4639,6 @@ static void fillBaseLimits(id device);
+ }
++#if defined(NATIVE_MYRON_IPHONE27)
++- (NSUInteger)iosurfaceTextureAlignmentBytes {return kMyronIOSurfaceRowAlignment;}
++- (NSUInteger)iosurfaceReadOnlyTextureAlignmentBytes {return kMyronIOSurfaceRowAlignment;}
++#else
+ // SPI: the row alignment a read-only texture over an IOSurface needs. Answered unasked it was 0 (a divisor for its callers); the linear
+@@ -4633,2 +4648,3 @@ static void fillBaseLimits(id device);
+ }
++#endif
+ - (uint64_t)registryID {return gRegistryID;}
+@@ -5274,2 +5290,5 @@ static void installAnswers(Class cls) {
+    if(!strcmp(name,"supportsExtendedXR10Formats") && (!strstr(getprogname(),"Poster") || !strcmp(getprogname(),"PosterBoard")))value=0;
++#if defined(NATIVE_MYRON_IPHONE27)
++   if(kind==NMB_ANSWER_COUNT)value=myronSurfaceCount(name,value);
++#endif
+    gAnswers[sel]=value;

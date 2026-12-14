@@ -85,7 +85,8 @@ using IOOptionBits=uint32_t;
 enum {kIOReturnSuccess=0,kIOReturnBadArgument,kIOReturnNotFound,kIOReturnNotReady,
       kIOReturnNoMemory,kIOReturnNoResources,kIOMapAnywhere=1,kIOMapInhibitCache=2,
       kIODirectionInOut=4,kIOMemoryTypePhysical64=8,NativeAdrenoScanoutType=256,NativeAdrenoMailboxType=257};
-bool locked=false, failTable=false, failDescriptor=false;
+bool locked=false, failTable=false, failDescriptor=false, failRanges=false;
+unsigned arrayRequests=0,singleRequests=0;
 uint64_t now=1000;
 struct Clock {uint64_t(*now_us)(void*)=[](void*){assert(locked);return now;};void *cookie=nullptr;};
 struct {void *lock;Clock clock;} g;
@@ -95,7 +96,8 @@ struct {uint32_t mb_maps;} native_adreno_metal_diag;
 struct IOAddressRange{uint64_t address,bytes;};
 struct NativeAdrenoMemory {
  struct Span {uint64_t physical,bytes;} table[2]={{4096,4096},{12288,4096}};
- size_t spanCount(){return 2;}
+ size_t count=2;
+ size_t spanCount(){return count;}
  size_t bytes(){return 8192;}
  Span *spans(){return table;}
 };
@@ -104,6 +106,11 @@ struct IOMemoryDescriptor {
  int refs=1;
  void retain(){assert(refs);++refs;}
  void release(){assert(refs);if(!--refs)delete this;}
+ static IOMemoryDescriptor *withAddressRange(uint64_t phys,uint64_t size,IOOptionBits flags,void*){
+  ++singleRequests;
+  assert(phys==UINT64_C(0x210001000)&&size==8192&&flags==(kIODirectionInOut|kIOMemoryTypePhysical64));
+  return failDescriptor?nullptr:new IOMemoryDescriptor;
+ }
  static IOMemoryDescriptor *withAddressRanges(IOAddressRange *r,UInt32 n,IOOptionBits,void*){
   assert(n==2 && r[1].address==12288);
   return failDescriptor?nullptr:new IOMemoryDescriptor;
@@ -113,7 +120,7 @@ IOMemoryDescriptor *native_gop_handoff_memory(){return nullptr;}
 IOMemoryDescriptor *gMailbox=nullptr;
 void *gMailboxOwner=nullptr;
 #define IONewZero(T,n) (failTable?nullptr:new T[n]{})
-#define IONewData(T,n) new T[n]
+#define IONewData(T,n) (++arrayRequests,failRanges?nullptr:new T[n])
 #define IODeleteData(p,T,n) delete[] p
 STATS
 struct AGXDeviceUserClient{
@@ -146,6 +153,16 @@ int main(){
  assert(other.failed==1 && other.last==kIOReturnNotFound && !other.bytes && other.ms==30 && icons.failed==2);
  b.view_error_=kIOReturnNotReady;request(b,3,kIOReturnNotReady);
  assert(other.failed==2 && other.last==kIOReturnNotReady);
+ AGXDeviceUserClient single,multi;
+ failRanges=true;
+ request(multi,3,kIOReturnNoMemory);
+ auto &bo=single.storage.bo;
+ bo.count=1;bo.table[0]={UINT64_C(0x210001000),8192};
+ unsigned before=arrayRequests;
+ failDescriptor=true;request(single,3,kIOReturnNoMemory);failDescriptor=false;
+ request(single,3,0);request(single,3,0);
+ assert(singleRequests==2 && arrayRequests==before); // cache hit, no temporary array
+ puts("PASS: 64-bit single range with array allocation disabled, descriptor failure, cache reuse");
  puts("PASS: actual per-owner descriptor creation, reuse, table/descriptor refusal, inactive token, clock and isolation");
 }
 '''.replace('STATS',stats).replace('CLIENT_METHOD',source[start:end])

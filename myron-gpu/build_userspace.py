@@ -101,6 +101,8 @@ def build(root):
     for name,digest in source['source_sha256'].items():
         if hashlib.sha256((root/name).read_bytes()).hexdigest() != digest:
             raise ValueError('Resolved source changed: '+name)
+    from test_metal_compositor import check_iosurface
+    check_iosurface(root, "clang++")
     prepare_dependencies(root)
     # Exercise the exact patched Mesa macros before starting the macOS build.
     from test_turnip_dynamic_state import check as check_dynamic_state

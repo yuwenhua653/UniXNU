@@ -32,6 +32,7 @@ extern "C" void myron_gpu_runtime(MyronGpuRuntime *p){
  for(auto &c:p->clients)for(auto &v:c)v=UINT32_MAX;
  for(auto &m:p->methods)for(auto &v:m)v=UINT32_MAX;
  for(auto &v:p->waits)v=UINT64_MAX;
+ memset(p->short_polls,0xff,sizeof p->short_polls);
  memset(p->views,0xff,sizeof p->views);memset(p->failure_ms,0xff,sizeof p->failure_ms);
  memset(p->owners,0xff,sizeof p->owners);memset(p->failures,0xff,sizeof p->failures);
  for(auto &v:p->overflow)v=UINT32_MAX;
@@ -62,6 +63,7 @@ int main(){
  assert(strstr(text,"gpu_overflow")&&strstr(text,"gpu_owner")&&strstr(text,"gpu_failure"));
  assert(strstr(text,"views=4294967295")&&strstr(text,"vlast=ffffffff")&&strstr(text,"vms=4294967295\n"));
  assert(strstr(text," ms=4294967295\n"));
+ assert(strstr(text,"early=4294967295 early_done=4294967295"));
  assert(strstr(text,"limit=268435456"));
  assert(strstr(text,"ctx=e00002d8")&&strstr(text,"wait=-1")&&strstr(text,"zap_auth=-22"));
  myron_gpu_complete=0;myron_gpu_snapshot(text,sizeof text);assert(!strstr(text,"gpu_cp"));

@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 from urllib.parse import unquote
 import xml.etree.ElementTree as ET
+from xml.parsers.expat import ExpatError
 import zlib
 from pathlib import Path
 
@@ -16,9 +17,43 @@ def read_plist(path):
         return plistlib.load(stream)
 
 
+def inspect_phone_index(directory, stem, *, collection_id=None):
+    """Report both filenames. The first present file is a candidate, not an observed open."""
+    report = {'candidate': None, 'files': {}}
+    for suffix in ('~iphone.plist', '.plist'):
+        name = stem + suffix
+        entry = report['files'][name] = {}
+        try:
+            value = read_plist(directory / name)
+        except FileNotFoundError:
+            entry['status'] = 'missing'
+            continue
+        except OSError:
+            entry['status'] = 'unreadable'
+        except (plistlib.InvalidFileException, ExpatError, ValueError, TypeError, OverflowError):
+            entry['status'] = 'invalid_plist'
+        else:
+            entry['status'] = 'parsed'
+            if collection_id is not None:
+                order = value.get('order') if isinstance(value, dict) else None
+                if isinstance(order, list) and all(isinstance(item, str) for item in order):
+                    entry['order_count'] = len(order)
+                    entry['order_has_default'] = collection_id in order
+                else:
+                    entry['status'] = 'unrecognized_order'
+        if report['candidate'] is None:
+            report['candidate'] = name
+    return report
+
+
 def verify_default_wallpaper(os_root, fallback, *, artwork=None, inspect_layers=False, decode_images=False):
     root = Path(os_root) / 'Library/Wallpaper'
-    defaults = read_plist(root / 'DefaultWallpapers~iphone.plist')
+    defaults_file = root / 'DefaultWallpapers~iphone.plist'
+    try:
+        defaults = read_plist(defaults_file)
+    except FileNotFoundError:
+        defaults_file = root / 'DefaultWallpapers.plist'
+        defaults = read_plist(defaults_file)
     target = defaults[fallback]['default'] if fallback in defaults else defaults['default']
     identifier = target['wallpaperIdentifier']
     collection_id = target['collectionIdentifier']
@@ -55,6 +90,15 @@ def verify_default_wallpaper(os_root, fallback, *, artwork=None, inspect_layers=
                             inspected[key]['decoded_images'] = decode_layer(directory, main['local'])
             result = dict(fallback=fallback, collection_id=collection_id, wallpaper_id=identifier,
                           logical_screen_class=wallpaper['logicalScreenClass'])
+            # A collection's own manifest does not establish that WallpaperKit
+            # can discover it through the top-level phone index. Report unknown
+            # OS layouts separately from the strict asset/geometry checks.
+            result['catalog'] = {
+                'defaults': defaults_file.name,
+                'collections': inspect_phone_index(root / 'Collections', 'Collections',
+                                                   collection_id=collection_id),
+                'wallpapers': inspect_phone_index(root, 'Wallpapers'),
+            }
             if inspect_layers or decode_images:
                 result['layers'] = inspected
             return result

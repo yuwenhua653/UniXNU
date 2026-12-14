@@ -44,6 +44,47 @@ class DonorWallpaperTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'pro/7600'):
             verify_default_wallpaper(self.root, 'iPhone15,2')
 
+    def test_missing_phone_catalog_is_distinct_from_present_collection_manifest(self):
+        directory = self.root / 'Library/Wallpaper/Collections'
+        (directory / 'Collections~ipad.plist').write_bytes(plistlib.dumps({'order': ['common']}))
+        report = verify_default_wallpaper(self.root, 'iPhone11,8')['catalog']
+        self.assertEqual(report['defaults'], 'DefaultWallpapers~iphone.plist')
+        for kind in ('collections', 'wallpapers'):
+            self.assertIsNone(report[kind]['candidate'])
+            self.assertEqual([entry['status'] for entry in report[kind]['files'].values()],
+                             ['missing', 'missing'])
+
+    def test_generic_fallback_and_top_level_order(self):
+        directory = self.root / 'Library/Wallpaper'
+        (directory / 'DefaultWallpapers~iphone.plist').rename(directory / 'DefaultWallpapers.plist')
+        (directory / 'Wallpapers.plist').write_bytes(plistlib.dumps([{'wallpaperType': 'Dynamic'}]))
+        (directory / 'Collections/Collections.plist').write_bytes(
+            plistlib.dumps({'order': ['other', 'common']}, fmt=plistlib.FMT_BINARY))
+        report = verify_default_wallpaper(self.root, 'iPhone11,8')['catalog']
+        self.assertEqual(report['defaults'], 'DefaultWallpapers.plist')
+        self.assertEqual(report['wallpapers']['candidate'], 'Wallpapers.plist')
+        indexes = report['collections']
+        self.assertEqual(indexes['candidate'], 'Collections.plist')
+        self.assertEqual(indexes['files']['Collections.plist'],
+                         {'status': 'parsed', 'order_count': 2, 'order_has_default': True})
+        (directory / 'Collections/Collections~iphone.plist').write_bytes(plistlib.dumps({'order': ['other']}))
+        indexes = verify_default_wallpaper(self.root, 'iPhone11,8')['catalog']['collections']
+        self.assertEqual(indexes['candidate'], 'Collections~iphone.plist')
+        self.assertFalse(indexes['files']['Collections~iphone.plist']['order_has_default'])
+        self.assertTrue(indexes['files']['Collections.plist']['order_has_default'])
+
+    def test_bad_indexes_do_not_mask_asset_checks_or_imply_generic_fallback(self):
+        directory = self.root / 'Library/Wallpaper'
+        (directory / 'Collections/Collections~iphone.plist').write_bytes(b'<?xml version="1.0"?><plist>')
+        (directory / 'Collections/Collections.plist').write_bytes(plistlib.dumps({'order': 'common'}))
+        indexes = verify_default_wallpaper(self.root, 'iPhone11,8')['catalog']['collections']
+        self.assertEqual(indexes['candidate'], 'Collections~iphone.plist')
+        self.assertEqual(indexes['files']['Collections~iphone.plist'], {'status': 'invalid_plist'})
+        self.assertEqual(indexes['files']['Collections.plist'], {'status': 'unrecognized_order'})
+        self.floating.unlink()
+        with self.assertRaisesRegex(ValueError, 'floatingAnimationFileNameKey'):
+            verify_default_wallpaper(self.root, 'iPhone11,8')
+
     def test_asset_report_distinguishes_selected_files_from_unused_images(self):
         images = self.background.parent / 'assets'
         images.mkdir()

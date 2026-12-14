@@ -330,7 +330,9 @@ jobs:
       contents: read
       actions: read
     runs-on: ${{ github.event.head_commit.message == 'Build myron device-bound iOS 27 package (Intel host)' && 'macos-26-intel' || 'macos-26' }}
-    timeout-minutes: 150
+    # Intel runs can take over 140 minutes before the verified root export
+    # starts. Budget for that export and the checked upload on the same job.
+    timeout-minutes: 210
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
     steps:

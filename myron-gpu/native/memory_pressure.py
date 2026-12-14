@@ -77,4 +77,13 @@ def patch_client(source, header, replace):
         }
         status=entry->memory.allocate(bytes,output_bits_,!first_contiguous,bytes,true);
     }''')
+    # The GetStatus regression compiles the exact production method with
+    # -Werror. Keep reply initialization clearly outside the null check.
+    source = replace(source, '''IOReturn NativeAdrenoUserClient::status(NativeAdrenoAbiStatus *reply)
+{
+    if(!reply)return kIOReturnBadArgument;*reply={};''',
+                     '''IOReturn NativeAdrenoUserClient::status(NativeAdrenoAbiStatus *reply)
+{
+    if(!reply)return kIOReturnBadArgument;
+    *reply={};''')
     return source, header

@@ -1,0 +1,24 @@
+name: Myron signed Metal audit
+on:
+  push:
+    branches: [codex/myron-iphone27]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  audit:
+    if: startsWith(github.event.head_commit.message, 'Qualify myron Metal ') || github.event.head_commit.message == 'Check myron Metal audit inputs (Intel host)'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 32
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Verify pinned producer, source manifest, signatures and original modules
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 myron-gpu/qualify_actions.py

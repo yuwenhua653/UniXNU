@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Immutable, bounded observations of the attributes native PosterBoard requested.
-enum { PosterRoles = 3 };
+enum { PosterRoles = 3, PosterReplySlots = PosterRoles + 4 };
 static struct {
  unsigned state, version, error, returned, value;
 } poster_attrs[PosterRoles][2];
@@ -17,26 +17,32 @@ static const char *poster_after(const char *p, const char *prefix) {
  return *prefix ? NULL : p;
 }
 
-static int poster_role(const char *path, unsigned *version) {
+static const char *poster_store_tail(const char *path, unsigned *version) {
  const char *p = poster_after(path, "/private/var/");
  if (!p) p = poster_after(path, "/var/");
- if (!p || !(p = poster_after(p, "mobile/Containers/Data/Application/"))) return -1;
+ if (!p || !(p = poster_after(p, "mobile/Containers/Data/Application/"))) return NULL;
  for (unsigned i = 0; i < 36; ++i) {
   char c = *p++;
   if (i == 8 || i == 13 || i == 18 || i == 23) {
-   if (c != '-') return -1;
+   if (c != '-') return NULL;
   } else if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') ||
-               (c >= 'a' && c <= 'f'))) return -1;
+               (c >= 'a' && c <= 'f'))) return NULL;
  }
  p = poster_after(p, "/Library/Application Support/PRBPosterExtensionDataStore/");
- if (!p || *p < '1' || *p > '9') return -1;
+ if (!p || *p < '1' || *p > '9') return NULL;
  unsigned v = 0;
  do {
   unsigned digit = (unsigned)(*p++ - '0');
-  if (v > (0xffffffffu - digit) / 10) return -1;
+  if (v > (0xffffffffu - digit) / 10) return NULL;
   v = v * 10 + digit;
  } while (*p >= '0' && *p <= '9');
  *version = v;
+ return p;
+}
+
+static int poster_role(const char *path, unsigned *version) {
+ const char *p = poster_store_tail(path, version);
+ if (!p) return -1;
  if (!*p) return 0;
  const char *tail = poster_after(p, "/Extensions");
  if (tail && !*tail) return 1;
@@ -49,28 +55,37 @@ static int poster_role(const char *path, unsigned *version) {
 // is published, independently of the first native observation (possibly an error).
 static struct {
  unsigned state, version, native_class, effective_class, cprotect, readonly, opt_in;
-} poster_directory_reply[PosterRoles];
-static unsigned poster_fcntl_replies[PosterRoles];
+} poster_store_reply[PosterReplySlots];
+static unsigned poster_fcntl_replies[PosterReplySlots];
 
-unsigned myron_poster_directory_slot(const char *path, unsigned *version) {
- return (unsigned)(poster_role(path, version) + 1);
+unsigned myron_poster_store_slot(const char *path, unsigned *version, unsigned regular) {
+ if (!regular) return (unsigned)(poster_role(path, version) + 1);
+ // Only the four SQLite members directly under the numbered store. Keep
+ // unrelated files, extension assets and all directory discovery unchanged.
+ const char *p = poster_store_tail(path, version);
+ if (!p || !(p = poster_after(p, "/PBFPosterExtensionDataStoreSQLiteDatabase.sqlite3"))) return 0;
+ if (!*p) return PosterRoles + 1;
+ if (!strcmp(p, "-wal")) return PosterRoles + 2;
+ if (!strcmp(p, "-shm")) return PosterRoles + 3;
+ if (!strcmp(p, "-journal")) return PosterRoles + 4;
+ return 0;
 }
 
-void myron_poster_directory_reply(unsigned slot, unsigned version, unsigned native_class,
+void myron_poster_store_reply(unsigned slot, unsigned version, unsigned native_class,
                                   unsigned effective_class, unsigned cprotect,
                                   unsigned readonly, unsigned opt_in, unsigned via_fd) {
- if (!slot || slot > PosterRoles) return;
+ if (!slot || slot > PosterReplySlots) return;
  unsigned index = slot - 1, expected = 0;
  if (via_fd) __atomic_fetch_add(&poster_fcntl_replies[index], 1, __ATOMIC_RELAXED);
- if (!__atomic_compare_exchange_n(&poster_directory_reply[index].state, &expected, 1, 0,
+ if (!__atomic_compare_exchange_n(&poster_store_reply[index].state, &expected, 1, 0,
                                   __ATOMIC_RELAXED, __ATOMIC_RELAXED)) return;
- poster_directory_reply[index].version = version;
- poster_directory_reply[index].native_class = native_class;
- poster_directory_reply[index].effective_class = effective_class;
- poster_directory_reply[index].cprotect = cprotect;
- poster_directory_reply[index].readonly = readonly;
- poster_directory_reply[index].opt_in = opt_in;
- __atomic_store_n(&poster_directory_reply[index].state, 2, __ATOMIC_RELEASE);
+ poster_store_reply[index].version = version;
+ poster_store_reply[index].native_class = native_class;
+ poster_store_reply[index].effective_class = effective_class;
+ poster_store_reply[index].cprotect = cprotect;
+ poster_store_reply[index].readonly = readonly;
+ poster_store_reply[index].opt_in = opt_in;
+ __atomic_store_n(&poster_store_reply[index].state, 2, __ATOMIC_RELEASE);
 }
 
 void myron_poster_attrs_record(const char *path, unsigned wanted, unsigned returned,
@@ -92,7 +107,7 @@ void myron_poster_attrs_record(const char *path, unsigned wanted, unsigned retur
 }
 
 static void myron_log_poster_attrs(char *out, size_t cap, size_t *at) {
- static const char *const roles[] = {"version", "Extensions", "GalleryCache"};
+ static const char *const roles[] = {"version", "Extensions", "GalleryCache", "db", "wal", "shm", "journal"};
  for (unsigned r = 0; r < PosterRoles; ++r) for (unsigned k = 0; k < 2; ++k) {
   if (__atomic_load_n(&poster_attrs[r][k].state, __ATOMIC_ACQUIRE) != 2) continue;
   log_text(out,cap,at,"[PosterBoard directory "); log_text(out,cap,at,roles[r]);
@@ -103,17 +118,18 @@ static void myron_log_poster_attrs(char *out, size_t cap, size_t *at) {
   if (poster_attrs[r][k].returned)
    log_number(out,cap,at,k == 0 ? "protection_class=" : "access_rwx=",poster_attrs[r][k].value);
  }
- for (unsigned r = 0; r < PosterRoles; ++r) {
-  if (__atomic_load_n(&poster_directory_reply[r].state, __ATOMIC_ACQUIRE) != 2) continue;
-  log_text(out,cap,at,"[PosterBoard directory "); log_text(out,cap,at,roles[r]);
+ for (unsigned r = 0; r < PosterReplySlots; ++r) {
+  if (__atomic_load_n(&poster_store_reply[r].state, __ATOMIC_ACQUIRE) != 2) continue;
+  log_text(out,cap,at,r < PosterRoles ? "[PosterBoard directory " : "[PosterBoard sqlite ");
+  log_text(out,cap,at,roles[r]);
   log_text(out,cap,at," reply]\n");
-  log_number(out,cap,at,"store_version=",poster_directory_reply[r].version);
-  log_number(out,cap,at,"native_class=",poster_directory_reply[r].native_class);
-  log_number(out,cap,at,"effective_class=",poster_directory_reply[r].effective_class);
-  log_number(out,cap,at,"mnt_cprotect=",poster_directory_reply[r].cprotect);
-  log_number(out,cap,at,"mnt_readonly=",poster_directory_reply[r].readonly);
-  log_number(out,cap,at,"dir_class_opt_in=",poster_directory_reply[r].opt_in);
+  log_number(out,cap,at,"store_version=",poster_store_reply[r].version);
+  log_number(out,cap,at,"native_class=",poster_store_reply[r].native_class);
+  log_number(out,cap,at,"effective_class=",poster_store_reply[r].effective_class);
+  log_number(out,cap,at,"mnt_cprotect=",poster_store_reply[r].cprotect);
+  log_number(out,cap,at,"mnt_readonly=",poster_store_reply[r].readonly);
+  log_number(out,cap,at,"dir_class_opt_in=",poster_store_reply[r].opt_in);
   unsigned count = __atomic_load_n(&poster_fcntl_replies[r], __ATOMIC_RELAXED);
-  if (count) log_number(out,cap,at,"fcntl_dir_reads=",count);
+  if (count) log_number(out,cap,at,r < PosterRoles ? "fcntl_dir_reads=" : "fcntl_file_reads=",count);
  }
 }

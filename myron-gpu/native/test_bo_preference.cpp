@@ -74,11 +74,28 @@ static void request(NativeAdrenoUserClient &client, size_t bytes, bool required,
 
 int main() {
     using M=NativeAdrenoMemory;
-    constexpr size_t big=16u<<20;
+    constexpr size_t big=1u<<20, threshold=4u<<20, frame=16u<<20;
     Peer p;
     NativeAdrenoUserClient a,b;
     auto open=[&](NativeAdrenoUserClient &c){assert(c.open(NativeAdrenoAbiVersion,&p,&p,&p,40,40)==0);};
     open(a);open(b);
+    request(a,threshold-4096,false,{true,false}); // retain small-run backoff
+    request(a,threshold,false,{false});
+    request(b,frame,false,{false});              // no previous miss required
+    for(unsigned i=0;i<48;++i)request(a,frame,false,{false});
+    assert(a.optional_skips_==16);               // no small-run probe consumed
+    M::pool_hit=true;
+    request(a,frame,false,{false});              // reserved pool remains first
+    assert(M::pool_hits==1);
+    M::pool_hits=0; M::pool_hit=false;
+    M::fail_pages=true;
+    request(a,frame,false,{false,true},kIOReturnNoMemory);
+    M::fail_run=false;
+    request(a,frame,false,{false,true});          // recover if normal backing fails
+    request(a,frame,true,{true});                // contiguous remains mandatory
+    M::fail_pages=false; M::fail_run=true;
+    request(a,frame,true,{true},kIOReturnNoMemory);
+    assert(a.close()==0);open(a);
     request(a,big,false,{true,false});
     request(b,big,false,{true,false}); // pressure is per client, not global
     M::fail_run=false;
@@ -101,13 +118,14 @@ int main() {
     assert(a.close()==0);open(a);
     request(a,big,false,{true,false});  // a reopened client forgets the prior miss
     M::reserved=false;
+    request(a,frame,false,{true,false});
     request(a,big,false,{true,false});
     request(a,big,false,{true,false});  // no reserved pool retains donor ordering
     M::reserved=true; M::poison=true;
     request(b,big,true,{true},kIOReturnNoMemory);
     assert(b.entries_[0].used && b.entries_[0].unreleasable && b.entries_[0].memory.quarantined());
     M::fail_pages=true;
-    request(a,big,false,{false},kIOReturnNoMemory);
+    request(a,frame,false,{false},kIOReturnNoMemory);
     assert(a.entries_[0].used && a.entries_[0].unreleasable && a.entries_[0].memory.quarantined());
-    puts("PASS optional contiguous backoff, pool reuse, fallback order, bounded retry, reopen and quarantine");
+    puts("PASS large pool overflow, optional contiguous backoff, pool reuse, fallback order, bounded retry, reopen and quarantine");
 }

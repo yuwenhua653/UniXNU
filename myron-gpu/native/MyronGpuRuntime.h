@@ -8,6 +8,8 @@ struct MyronGpuRuntime {
     uint64_t waits[4];
     uint32_t overflow[4];
     struct Client {char name[20]; uint32_t opens,refused,closes,slot,peak_mib,last_refusal;} owners[8];
+    struct Views {uint32_t cpu,created,reused,failed,last,bytes,spans,ms;} views[8];
+    uint32_t failure_ms[4];
     struct Failure {char name[20],text[64];} failures[4];
 };
 extern "C" void myron_gpu_runtime(MyronGpuRuntime *);

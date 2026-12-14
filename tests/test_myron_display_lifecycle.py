@@ -54,6 +54,7 @@ static bool PE_parse_boot_argn(const char*n,unsigned*out,size_t){
  else {assert(false);}
  return true;
 }
+static int native_gpu_trace_enabled(){return 0;}
 static uint64_t ringStorage[1][2];
 static volatile uint64_t (*native_legacy_ring)[2]=ringStorage;
 static uint32_t native_legacy_ring_cap;

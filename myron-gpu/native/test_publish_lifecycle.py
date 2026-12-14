@@ -82,6 +82,7 @@ public:
 };
 CORE_UNMAP
 struct AGXDeviceUserClient {
+ struct Stats{uint32_t cpu=0;} counters,*view_stats_=&counters;
  bool live_=true,view_teardown_=false;IOReturn view_error_=0,dropError=0;
  NativeAdrenoUserClient storage,*core_=&storage;
  bool kernel_=true;unsigned slot_=0;char name_[20]="kernel";int refs=1,terminates=0;
@@ -99,6 +100,10 @@ METHODS
 CLOSE
 int main(){
  AGXDeviceUserClient c;
+ assert(!c.run(NativeAdrenoMethodBoCpuMap,nullptr,0,nullptr,0) && c.counters.cpu==1);
+ c.view_error_=kIOReturnBusy;
+ assert(c.run(NativeAdrenoMethodBoCpuMap,nullptr,0,nullptr,0)==kIOReturnBusy && c.counters.cpu==1);
+ c.view_error_=0;
  NativeAdrenoAbiBoCpuUnmap u{17,3,0};
  auto release=[&](size_t is=sizeof u,size_t os=0){return c.run(NativeAdrenoMethodBoCpuUnmap,&u,is,nullptr,os);};
  // Wrong handle, stale token, reserved bits and malformed records have no view side effects.

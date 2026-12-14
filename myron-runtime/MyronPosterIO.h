@@ -11,6 +11,13 @@ enum { PosterIOOps = 10 };
 static struct {
     unsigned ok, failed, first_errno, class_seen, first_error_class, class_on_error;
 } poster_io[PosterIOKinds][PosterIOOps];
+// The existing class fields describe the first failure only. Count active
+// class attributes seen after successful open/create operations separately.
+// Bit 0 means an explicit zero, not a missing attribute. Bit 31 groups
+// unexpected values. Do not interpret a post-VNOP value as an on-disk class.
+static struct {
+    unsigned active, classes;
+} poster_open_attrs[PosterStoreSidecar+1][4];
 static struct {
     unsigned state, version, generation, read_error, returned, read_class;
     uintptr_t vnode_token;
@@ -140,6 +147,11 @@ void myron_poster_io_record(const char *parent,const char *leaf,unsigned data,un
         if (kind<0) return;
     }
     if (!error) {
+        if (requested && kind<=PosterStoreSidecar && op>=1 && op<=3) {
+            __atomic_fetch_or(&poster_open_attrs[kind][op].classes,
+                              1u<<(value<31?value:31),__ATOMIC_RELAXED);
+            __atomic_fetch_add(&poster_open_attrs[kind][op].active,1,__ATOMIC_RELEASE);
+        }
         __atomic_fetch_add(&poster_io[kind][op].ok,1,__ATOMIC_RELAXED);
         return;
     }
@@ -184,6 +196,13 @@ static void myron_log_poster_io(char *out,size_t cap,size_t *at) {
                  kinds[k],ops[op],ok,failed,witnessed?poster_io[k][op].first_errno:0,
                  witnessed?poster_io[k][op].class_on_error:0,witnessed?poster_io[k][op].first_error_class:0);
         log_text(out,cap,at,line);
+        if (ok && k<=PosterStoreSidecar && op>=1 && op<=3) {
+            unsigned active=__atomic_load_n(&poster_open_attrs[k][op].active,__ATOMIC_ACQUIRE);
+            unsigned mask=__atomic_load_n(&poster_open_attrs[k][op].classes,__ATOMIC_RELAXED);
+            snprintf(line,sizeof(line),"poster_open_attrs kind=%s op=%s ok_active=%u class_mask=0x%x\n",
+                     kinds[k],ops[op],active,mask);
+            log_text(out,cap,at,line);
+        }
     }
     for (unsigned r=0;r<PosterRoles;++r) {
         unsigned ok=__atomic_load_n(&poster_lookup[r].ok,__ATOMIC_ACQUIRE);

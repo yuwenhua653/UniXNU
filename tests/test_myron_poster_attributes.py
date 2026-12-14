@@ -199,7 +199,7 @@ static void test_replies(void) {
  for (unsigned i=0;i<sizeof(bad)/sizeof(*bad);++i) {
   v.path=bad[i]; assert(query(&p,&v,ok)==0);
  }
- for (unsigned i=0;i<PosterRoles;++i) assert(!poster_directory_reply[i].state);
+ for (unsigned i=0;i<PosterRoles;++i) assert(!poster_store_reply[i].state);
  char out[4096]={0}; size_t n=0;
  v.path=BASE "59";
  // Protected and read-only mounts are observed, never translated.
@@ -231,7 +231,7 @@ static void test_replies(void) {
    assert(query(&p,&v,unchanged)==unchanged.native);
   }
  }
- assert(poster_directory_reply[0].cprotect==1 && !poster_directory_reply[1].opt_in);
+ assert(poster_store_reply[0].cprotect==1 && !poster_store_reply[1].opt_in);
  int32_t ret=-123;
  for (unsigned i=0;i<sizeof(good)/sizeof(*good);++i) {
   v.path=good[i]; ret=-123;
@@ -250,6 +250,57 @@ static void test_replies(void) {
  strcpy(p.p_name,"PosterBoard"); v.kind=VREG; assert(!descriptor_class(p,&v,0,1,0,&ret) && !ret);
  v.kind=VDIR; v.path=BASE "59/other";
  assert(!descriptor_class(p,&v,0,1,0,&ret) && !ret && poster_fcntl_replies[0]==19);
+
+ // #233 created db/WAL/SHM pairs in 60 and 61, but their records were
+ // regular files. Never apply the directory matcher to a regular vnode.
+ #define DATABASE "PBFPosterExtensionDataStoreSQLiteDatabase.sqlite3"
+ const char *files[]={BASE "60/" DATABASE,BASE "61/" DATABASE "-wal",
+                      BASE "61/" DATABASE "-shm",&(BASE "61/" DATABASE "-journal")[8]};
+ struct envelope file=ok; file.kind=VREG;
+ v.kind=VREG; v.path=files[0];
+ #define NO_FILE(member,arg) do { struct envelope e=file; e.member=(arg); assert(query(&p,&v,e)==0); } while(0)
+ NO_FILE(bulk,1); NO_FILE(kind,VDIR); NO_FILE(user,0); NO_FILE(active,0);
+ NO_FILE(supported,0); NO_FILE(requested,ATTR_CMN_USERACCESS); NO_FILE(capacity,11);
+ NO_FILE(room,3); NO_FILE(error,EFAULT);
+ #undef NO_FILE
+ invalid.kind=VREG; assert(query(&p,&v,invalid)==0);
+ for (unsigned i=PosterRoles;i<PosterReplySlots;++i) assert(!poster_store_reply[i].state);
+ for (unsigned i=0;i<sizeof(files)/sizeof(*files);++i) {
+  v.path=files[i]; ret=-123;
+  assert(query(&p,&v,file)==4);
+  assert(descriptor_class(p,&v,0,1,EACCES,&ret)==EACCES && ret==-123);
+  assert(descriptor_class(p,&v,0,0,0,&ret)==ENOTSUP && ret==-123);
+  assert(!descriptor_class(p,&v,0,1,0,&ret) && ret==4);
+  for (unsigned c=1;c<=7;++c) {
+   struct envelope nonzero=file; nonzero.native=c;
+   assert(query(&p,&v,nonzero)==c);
+   assert(!descriptor_class(p,&v,c,1,0,&ret) && ret==(int32_t)c);
+  }
+  assert(poster_store_reply[PosterRoles+i].state==2);
+  assert(poster_store_reply[PosterRoles+i].version==(i ? 61u : 60u));
+ }
+ n=0; myron_log_poster_attrs(out,sizeof(out),&n);
+ assert(strstr(out,"sqlite db reply]\nstore_version=60\nnative_class=0\neffective_class=4\n"));
+ assert(strstr(out,"sqlite wal reply]") && strstr(out,"sqlite shm reply]") && strstr(out,"sqlite journal reply]"));
+ assert(strstr(out,"fcntl_file_reads=8\n") && !strstr(out,DATABASE) && !strstr(out,"01234567"));
+ v.path=files[0];
+ #define KEEP_ZERO() do { assert(query(&p,&v,file)==0); assert(!descriptor_class(p,&v,0,1,0,&ret) && !ret); } while(0)
+ mount_flags=MNT_RDONLY; KEEP_ZERO();
+ mount_flags=MNT_CPROTECT; KEEP_ZERO();
+ mount_flags=0; boot_value=NULL; KEEP_ZERO();
+ boot_value="1"; strcpy(p.p_name,"SpringBoard"); KEEP_ZERO();
+ strcpy(p.p_name,"PosterBoard"); m.f_mntonname="/"; KEEP_ZERO();
+ m.f_mntonname="/private/var"; m.f_fstypename="hfs"; KEEP_ZERO();
+ m.f_fstypename="apfs"; v.kind=VDIR; KEEP_ZERO();
+ v.kind=5; KEEP_ZERO(); v.kind=VREG;
+ const char *other[]={BASE "59",BASE "60/Extensions",BASE "61/GalleryCache",
+    BASE "60/Extensions/" DATABASE,BASE "61/GalleryCache/" DATABASE "-wal",
+    BASE "61/other.sqlite3",BASE "61/" DATABASE "-wal.bak",BASE "61/" DATABASE "/foo",
+    BASE "061/" DATABASE, BASE "61/" DATABASE "-shm2",BASE "61/" DATABASE "-x",
+    BASE "4294967296/" DATABASE,NULL};
+ for (unsigned i=0;i<sizeof(other)/sizeof(*other);++i) { v.path=other[i]; KEEP_ZERO(); }
+ #undef KEEP_ZERO
+ #undef DATABASE
 }
 int main(void) {
  char out[4096] = {0};
@@ -315,6 +366,15 @@ int main(void) {
  myron_observe_poster_io(&proc,&dir,&database,2,1,3,13);
  myron_observe_poster_io(&proc,&dir,&database,2,1,3,0);
  myron_observe_poster_io(&proc,&dir,&database,2,1,3,2);
+ // Combine zero, D and out-of-range active values. Neither the absent
+ // attribute nor an error may add a class to the success mask.
+ struct componentname sidecar={"test.sqlite-wal",15,ISLASTCN};
+ myron_observe_poster_io(&proc,&dir,&sidecar,3,1,0,0);
+ myron_observe_poster_io(&proc,&dir,&sidecar,3,1,4,0);
+ myron_observe_poster_io(&proc,&dir,&sidecar,3,1,~0u,0);
+ myron_observe_poster_io(&proc,&dir,&sidecar,3,0,2,0);
+ myron_observe_poster_io(&proc,&dir,&sidecar,3,1,5,EACCES);
+ myron_observe_poster_io(&proc,&dir,&sidecar,1,0,4,0);
  myron_observe_poster_io(&proc,&dir,NULL,4,1,3,1);
  struct vnode db={VREG,"test.sqlite",BASE "59/test.sqlite",&mount};
  myron_observe_poster_io(&proc,&db,NULL,0,0,0,0);
@@ -346,6 +406,9 @@ int main(void) {
  assert(poster_art_kind(STOCK "7565.iOS_17_Background-414w-896h@2x~iphone.ca","main.caml")==PosterBackgroundCaml);
  n=0;myron_log_poster_io(out,sizeof(out),&n);
  assert(strstr(out,"kind=store_db op=compound_create ok=1 failures=2 errno=13 class_requested=1 class=3"));
+ assert(strstr(out,"poster_open_attrs kind=store_db op=compound_create ok_active=1 class_mask=0x8\n"));
+ assert(strstr(out,"poster_open_attrs kind=store_sidecar op=create ok_active=3 class_mask=0x80000011\n"));
+ assert(strstr(out,"poster_open_attrs kind=store_sidecar op=compound_open ok_active=0 class_mask=0x0\n"));
  assert(strstr(out,"poster_class directory=version version=59 set_class=4 set_errno=0 get_errno=0 returned=1 read_class=0"));
  assert(!strstr(out,"test.sqlite") && !strstr(out,"Blue Light") && !strstr(out,"01234567"));
  // Database probes, attributes and the failed mkdir above do not count as directory lookups.

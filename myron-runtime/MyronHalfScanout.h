@@ -23,6 +23,23 @@ static constexpr uint64_t myron_half_rgb_mask = 0x0000ffffffffffffULL;
 static inline bool myron_half_flat_pair(const uint8_t *in) {
     return !((myron_half_load(in)^myron_half_load(in+8)) & myron_half_rgb_mask);
 }
+// A coarse, non-identifying indicator of a dark input frame. Early exit as
+// soon as one converted component reaches 8. No framebuffer reads or writes.
+static inline bool myron_half_dark_grid(const void *src,uint64_t bytes,uint64_t stride,
+                                        uint32_t width,uint32_t height,const uint8_t *table) {
+    const uint64_t row=uint64_t(width)*8;
+    if(!src || !table || !width || !height || stride<row ||
+       bytes<row || uint64_t(height-1)>(bytes-row)/stride)return false;
+    const auto data=static_cast<const uint8_t *>(src);
+    for(unsigned y=1;y<32;y+=2) {
+        const auto line=data+((uint64_t(height)*y)>>5)*stride;
+        for(unsigned x=1;x<32;x+=2) {
+            const auto pixel=myron_half_load(line+((uint64_t(width)*x)>>5)*8);
+            if(myron_half_pixel(pixel,table)&0x00f8f8f8u)return false;
+        }
+    }
+    return true;
+}
 static inline bool myron_half_rows(volatile void *dst,uint64_t dstLength,uint64_t dstStride,
                                   const void *src,uint64_t srcLength,uint64_t srcStride,
                                   uint32_t width,uint32_t height,const uint8_t *table) {

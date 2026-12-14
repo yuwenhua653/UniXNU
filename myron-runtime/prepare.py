@@ -222,6 +222,8 @@ prelink=u/'kits/XnuPrelink'""")
     apply_poster_attributes(d, replace)
     subprocess.run(['patch','-s','-F','0','-p1','-i',str(here/'myron-desktop-latency.patch')],
                    cwd=root,check=True)
+    from display_performance import apply_swap_activity
+    apply_swap_activity(d,replace)
     for name in ('MyronSettingsHistory.h','MyronPosterIO.h'):
         shutil.copyfile(here/name,d/'package'/name)
     patches=d/'patches/xnu'

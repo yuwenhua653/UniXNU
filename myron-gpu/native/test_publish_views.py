@@ -68,6 +68,91 @@ int main(){
         subprocess.run([cxx,'-std=c++17','-Wall','-Wextra','-Werror','-Wno-address','-fsanitize=undefined',path,'-o',root/'views'],check=True)
         subprocess.run([root/'views'],check=True)
 
+        # Run the driver method itself. Method 13 succeeded before this call.
+        # A refused view and an IOKit map failure *after* this call must stay
+        # distinguishable, including on the very first BO of a new client.
+        start=source.index('IOReturn AGXDeviceUserClient::clientMemoryForType(')
+        end=source.index('/* Fence waits as the callers see them',start)
+        stats=source[source.index('struct MyronViewStats {'):source.index('static MyronViewStats myron_gpu_view_log')]
+        fixture=r'''
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include <cstddef>
+using IOReturn=int;
+using UInt32=uint32_t;
+using IOOptionBits=uint32_t;
+enum {kIOReturnSuccess=0,kIOReturnBadArgument,kIOReturnNotFound,kIOReturnNotReady,
+      kIOReturnNoMemory,kIOReturnNoResources,kIOMapAnywhere=1,kIOMapInhibitCache=2,
+      kIODirectionInOut=4,kIOMemoryTypePhysical64=8,NativeAdrenoScanoutType=256,NativeAdrenoMailboxType=257};
+bool locked=false, failTable=false, failDescriptor=false;
+uint64_t now=1000;
+struct Clock {uint64_t(*now_us)(void*)=[](void*){assert(locked);return now;};void *cookie=nullptr;};
+struct {void *lock;Clock clock;} g;
+void IOLockUnlock(void*){assert(locked);locked=false;}
+uint32_t native_adreno_view_diag[6];
+struct {uint32_t mb_maps;} native_adreno_metal_diag;
+struct IOAddressRange{uint64_t address,bytes;};
+struct NativeAdrenoMemory {
+ struct Span {uint64_t physical,bytes;} table[2]={{4096,4096},{12288,4096}};
+ size_t spanCount(){return 2;}
+ size_t bytes(){return 8192;}
+ Span *spans(){return table;}
+};
+struct Core{NativeAdrenoMemory bo;NativeAdrenoMemory *memoryForToken(unsigned t){return t==3?&bo:nullptr;}};
+struct IOMemoryDescriptor {
+ int refs=1;
+ void retain(){assert(refs);++refs;}
+ void release(){assert(refs);if(!--refs)delete this;}
+ static IOMemoryDescriptor *withAddressRanges(IOAddressRange *r,UInt32 n,IOOptionBits,void*){
+  assert(n==2 && r[1].address==12288);
+  return failDescriptor?nullptr:new IOMemoryDescriptor;
+ }
+};
+IOMemoryDescriptor *native_gop_handoff_memory(){return nullptr;}
+IOMemoryDescriptor *gMailbox=nullptr;
+void *gMailboxOwner=nullptr;
+#define IONewZero(T,n) (failTable?nullptr:new T[n]{})
+#define IONewData(T,n) new T[n]
+#define IODeleteData(p,T,n) delete[] p
+STATS
+struct AGXDeviceUserClient{
+ bool live_=true,handoffOnly_=false;IOReturn view_error_=0;
+ Core storage,*core_=&storage;
+ MyronViewStats *view_stats_=nullptr;
+ struct View{uint32_t token;IOMemoryDescriptor *descriptor;};
+ enum {MaxViews=2};View *views_=nullptr;
+ void lockCore(){assert(!locked);locked=true;}
+ IOReturn clientMemoryForType(UInt32,IOOptionBits*,IOMemoryDescriptor**);
+ ~AGXDeviceUserClient(){if(views_)for(size_t i=0;i<MaxViews;++i)if(views_[i].descriptor)views_[i].descriptor->release();delete[] views_;}
+};
+CLIENT_METHOD
+int main(){
+ AGXDeviceUserClient c,b;MyronViewStats icons{},other{};c.view_stats_=&icons;b.view_stats_=&other;
+ auto request=[](AGXDeviceUserClient &client,unsigned token,IOReturn result){
+  IOOptionBits options=0;IOMemoryDescriptor *memory=nullptr;
+  assert(client.clientMemoryForType(token,&options,&memory)==result && !locked);
+  assert(bool(memory)==!result);if(memory){assert(options==3);memory->release();}
+ };
+ request(c,NativeAdrenoScanoutType,kIOReturnNotReady);
+ assert(!icons.failed);
+ failTable=true;request(c,3,kIOReturnNoMemory);failTable=false;
+ assert(icons.failed==1&&icons.last==kIOReturnNoMemory&&!icons.spans);
+ now=21999;failDescriptor=true;request(c,3,kIOReturnNoMemory);failDescriptor=false;
+ assert(icons.failed==2 && icons.bytes==8192 && icons.spans==2 && icons.ms==21);
+ now=23000;request(c,3,0);now=30000;request(c,3,0);
+ assert(icons.created==1 && icons.reused==1 && icons.last==kIOReturnNoMemory && icons.ms==23);
+ request(b,4,kIOReturnNotFound);
+ assert(other.failed==1 && other.last==kIOReturnNotFound && !other.bytes && other.ms==30 && icons.failed==2);
+ b.view_error_=kIOReturnNotReady;request(b,3,kIOReturnNotReady);
+ assert(other.failed==2 && other.last==kIOReturnNotReady);
+ puts("PASS: actual per-owner descriptor creation, reuse, table/descriptor refusal, inactive token, clock and isolation");
+}
+'''.replace('STATS',stats).replace('CLIENT_METHOD',source[start:end])
+        path=root/'lookup.cpp';path.write_text(fixture)
+        subprocess.run([cxx,'-std=c++20','-Wall','-Wextra','-Werror','-fsanitize=undefined',path,'-o',root/'lookup'],check=True)
+        subprocess.run([root/'lookup'],check=True)
+
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--references',type=Path,required=True);p.add_argument('--cxx',default='c++')
     a=p.parse_args();check(a.references.resolve(),a.cxx)

@@ -111,4 +111,57 @@ def patch(text, replace):
     text = replace(text, '''    if(refusal) {
         connection->release();''', '''    if(refusal) {
         discard();''')
+    return patch_views(text, replace)
+
+
+def patch_views(text, replace):
+    # User mappings pass through three distinct stages: method 13, creation
+    # of a descriptor and finally IOKit's createMappingInTask. We only see
+    # the first two. A cache hit can be a lookup for an unmap, not a new map.
+    text = replace(text, 'struct NativeAdrenoClientRecord native_adreno_client_log[8];',
+                   '''struct NativeAdrenoClientRecord native_adreno_client_log[8];
+struct MyronViewStats {uint32_t cpu,created,reused,failed,last,bytes,spans,ms;};
+static MyronViewStats myron_gpu_view_log[8];
+static uint32_t myron_gpu_failure_ms[4];''')
+    text = replace(text, '    char name_[20]{};', '''    char name_[20]{};
+    MyronViewStats *view_stats_=nullptr;  // same lifetime as the static owner row, under g.lock''')
+    text = replace(text, 'if(NativeAdrenoClientRecord *record=clientRecord(name_))record->slot=slot;',
+                   '''if(NativeAdrenoClientRecord *record=clientRecord(name_)) {
+                record->slot=slot;
+                if(!kernel)view_stats_=&myron_gpu_view_log[record-native_adreno_client_log];
+            }''')
+    text = replace(text, '        if(method==NativeAdrenoMethodBoMap && !status',
+                   '''        if(method==NativeAdrenoMethodBoCpuMap && !status && connection->view_stats_)
+            ++connection->view_stats_->cpu;
+        if(method==NativeAdrenoMethodBoMap && !status''')
+    text = replace(text, '''    lockCore();
+    if(!live_ || view_error_) {''', '''    lockCore();
+    auto noteView=[&](IOReturn result,NativeAdrenoMemory *bo) {
+        if(!view_stats_)return;
+        if(result) {++view_stats_->failed;view_stats_->last=uint32_t(result);}
+        else ++view_stats_->created;
+        view_stats_->bytes=bo?uint32_t(bo->bytes()):0;
+        view_stats_->spans=bo?uint32_t(bo->spanCount()):0;
+        view_stats_->ms=g.clock.now_us?uint32_t(g.clock.now_us(g.clock.cookie)/1000):0;
+    };
+    if(!live_ || view_error_) {''')
+    text = replace(text, '''        const IOReturn status=view_error_?view_error_:kIOReturnNotReady;
+        IOLockUnlock(g.lock);return status;''', '''        const IOReturn status=view_error_?view_error_:kIOReturnNotReady;
+        noteView(status,nullptr);
+        IOLockUnlock(g.lock);return status;''')
+    text = replace(text, '    if(!views_) {IOLockUnlock(g.lock);return kIOReturnNoMemory;}',
+                   '    if(!views_) {noteView(kIOReturnNoMemory,nullptr);IOLockUnlock(g.lock);return kIOReturnNoMemory;}')
+    text = replace(text, '        native_adreno_view_diag[2]=native_adreno_view_diag[2]+1;',
+                   '''        if(view_stats_)++view_stats_->reused;
+        native_adreno_view_diag[2]=native_adreno_view_diag[2]+1;''')
+    text = replace(text, '''    IOLockUnlock(g.lock);
+    if(status){native_adreno_view_diag[3]''', '''    noteView(status,backing);
+    IOLockUnlock(g.lock);
+    if(status){native_adreno_view_diag[3]''')
+    text = replace(text, 'if(!strncmp(entry.name,who,sizeof entry.name)) {line=entry.text;break;}',
+                   '''if(!strncmp(entry.name,who,sizeof entry.name)) {
+                            const uint32_t ms=g.clock.now_us?uint32_t(g.clock.now_us(g.clock.cookie)/1000):0;
+                            __atomic_store_n(&myron_gpu_failure_ms[&entry-native_adreno_client_text],ms,__ATOMIC_RELAXED);
+                            line=entry.text;break;
+                        }''')
     return text

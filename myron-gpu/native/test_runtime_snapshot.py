@@ -6,7 +6,10 @@ import subprocess
 import tempfile
 p=argparse.ArgumentParser();p.add_argument('--references',type=Path,required=True);p.add_argument('--cxx',default='c++');a=p.parse_args()
 here=Path(__file__).resolve().parent
-source=(a.references/'NativeAdreno/NativeAdrenoPublish.cpp').read_text()
+from prepare_sources import stage
+with tempfile.TemporaryDirectory() as tmp:
+    stage(a.references,Path(tmp)/'source')
+    source=(Path(tmp)/'source/NativeAdreno/NativeAdrenoPublish.cpp').read_text()
 start=source.index('struct NativeAdrenoMetalDiag {')
 diag=source[start:source.index('} native_adreno_metal_diag;',start)+len('} native_adreno_metal_diag;')]
 start=source.index('struct NativeAdrenoClientRecord {')
@@ -32,11 +35,15 @@ int main(){
  native_adreno_pool_stats[3]=200;native_adreno_client_stats[4][2]=11;
  native_adreno_method_stats[19][1]=7;native_adreno_wait_outer[3]=UINT64_C(12345678901);
  myron_gpu_overflow_stats[0]=4096;strcpy(native_adreno_client_log[7].name,"PosterBoard");
+ myron_gpu_view_log[7]={10,9,8,1,9,4096,1,888};myron_gpu_failure_ms[3]=890;
  strcpy(native_adreno_client_text[3].text,"allocation refused");
  myron_gpu_runtime(&out);assert(out.available&&out.opens==7&&out.calls==99&&out.submitted==9&&out.retired==8&&out.poisoned&&!locked);
  assert(out.pool[3]==200&&out.clients[4][2]==11&&out.methods[19][1]==7&&out.waits[3]==UINT64_C(12345678901));
  assert(out.overflow[0]==4096&&!strcmp(out.owners[7].name,"PosterBoard")&&!strcmp(out.failures[3].text,"allocation refused"));
+ assert(out.views[7].cpu==10&&out.views[7].created==9&&out.views[7].reused==8&&out.views[7].failed==1);
+ assert(out.views[7].bytes==4096&&out.views[7].ms==888&&out.failure_ms[3]==890);
  busy=true;myron_gpu_runtime(&out);assert(!out.available&&!out.opens&&!out.submitted&&!locked);
+ assert(!out.views[7].cpu&&!out.failure_ms[3]);
  assert(!out.pool[3]&&!out.clients[4][2]&&!out.methods[19][1]&&!out.waits[3]);
  busy=false;g.ring=nullptr;myron_gpu_runtime(&out);assert(out.available&&!out.submitted&&!locked);
  g.lock=nullptr;myron_gpu_runtime(&out);assert(!out.available);

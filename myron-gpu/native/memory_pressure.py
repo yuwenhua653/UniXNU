@@ -52,14 +52,19 @@ def patch_client(source, header, replace):
     if(status)
         status=entry->memory.allocate((size_t)request->bytes,output_bits_,request->contiguous!=0,(size_t)request->bytes,true);''', '''    const size_t bytes=static_cast<size_t>(request->bytes);
     const bool optional=!request->contiguous && bytes>=NativeAdrenoClientContiguousFirstBytes;
-    const bool adaptive=optional && NativeAdrenoMemory::poolBytes()!=0;
+    // The reserved run is checked in allocate() with either preference.
+    // On pool misses a 4 MiB or larger run repeatedly cost a full XNU
+    // physical-page scan on myron. Take normal wired backing first there.
+    const bool reserved=optional && NativeAdrenoMemory::poolBytes()!=0;
+    const bool large_overflow=reserved && bytes>=(4u<<20);
+    const bool adaptive=reserved && !large_overflow;
     const bool defer=adaptive && optional_skips_ && bytes>=optional_miss_bytes_;
     if(defer)--optional_skips_;
     // Every attempt checks the reserved contiguous pool before going to XNU.
     // After memory pressure, allow ordinary backing first for a bounded
     // number of similarly sized requests. A clean failure can still use the
     // other kind of backing. Explicit contiguous BOs never change kind.
-    const bool first_contiguous=request->contiguous || (optional && !defer);
+    const bool first_contiguous=request->contiguous || (optional && !large_overflow && !defer);
     IOReturn status=entry->memory.allocate(bytes,output_bits_,first_contiguous,bytes,true);
     if(status && optional && !entry->memory.quarantined() && entry->memory.release()==kIOReturnSuccess) {
         if(adaptive && !defer && status==kIOReturnNoMemory) {

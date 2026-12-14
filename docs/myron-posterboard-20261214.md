@@ -119,3 +119,12 @@ device-loss indication. The first poisoned state observed during a
 status query counts once. Timeouts do not count. No hardware suspend
 or recovery events have been wired yet. This does not diagnose the cause
 of an individual failed surface mapping or App Library flash.
+
+## Metal verification
+
+The candidate comes from [userspace run 95](https://github.com/yuwenhua653/UniXNU/actions/runs/49260852350)
+at revision `ff2f6cf5175fb6ea5507d14137fc2c233f1499f9`. Check the
+archive against Actions SHA-256
+`81e64dc141e5627783e50285ed87d2d7593518d157c3f2d73594f4b1bb233681`
+and the source manifest reconstructed from this checkout. Select the
+component only after all signature, helper and package checks pass.

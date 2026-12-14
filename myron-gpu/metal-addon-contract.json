@@ -2,20 +2,20 @@
   "format": 1,
   "target": "iPhone12,1/24A446",
   "component": {
-    "run": 49202096965,
-    "commit": "40ff699a744cb9596fc14441fbe76ea89eae11fe",
-    "artifact_sha256": "4b6691db4efd5e7bdb16e0923097af5414ae31d9613d2ac466be12fd8dfb0354",
-    "recipe_sha256": "c84993397be1ea37721ea7c4e327a6f79f2549919f3c330cfe06105bbe5695b6",
-    "source_manifest_sha256": "6f8966c7d8b9ba1fa197a7793e4c23aee5ad102e96753c7743fca9c00387ef86"
+    "run": 49260852350,
+    "commit": "ff2f6cf5175fb6ea5507d14137fc2c233f1499f9",
+    "artifact_sha256": "81e64dc141e5627783e50285ed87d2d7593518d157c3f2d73594f4b1bb233681",
+    "recipe_sha256": "5d282c55989a9c9f345b8265e053bf8cf10ff6ec5dd67745b33003e0cd3c5236",
+    "source_manifest_sha256": "52fb33dcb463c2f4b4129d0466d0a0afce5ff5039d7625307fdd750aad23867a"
   },
   "outputs": {
     "gpuaddon.bin": {
-      "bytes": 15312688,
-      "sha256": "1198ceb5d82e8cb63e910c591f4a746d34b02e2f4d7122e351eea26e988b7e34"
+      "bytes": 15312000,
+      "sha256": "f777bc93635a0cc15ee9a0a9529649b6cfd9dc4dafa0bbaf46e5d18c1ea86299"
     },
     "kernel.macho.trustcache": {
       "bytes": 92392,
-      "sha256": "bdef017e0ccca83a235bc4d532535b3613dc167df6b0a684e93fd75ffd56779b"
+      "sha256": "4aad749278322dba48abeadcf5b1642512db77b286c70e16113146a69b323e9d"
     }
   },
   "addon_files": {
@@ -26,23 +26,23 @@
     },
     "addons/NativeAdrenoMetal.bundle/NativeAdrenoMetal": {
       "mode": 493,
-      "bytes": 24950784,
-      "sha256": "a3bdc3424bdf0c5a8eca90e8d686150ebf7184f86aaec3ff6358ac96fa8dab5f"
+      "bytes": 24950768,
+      "sha256": "725678628d24131c4490446cbbca7872669bb7aeff368ebc5bbc81ef27dea408"
     },
     "addons/NativeAdrenoMetal.bundle/_CodeSignature/CodeResources": {
       "mode": 420,
       "bytes": 2256,
-      "sha256": "55f74fb577c5062894641d19e824c149f928acd10ee90d09c88afebe5fa16937"
+      "sha256": "58fe3987508e2682d6629136295c664d3cb243b2dabf3834ce8c0481ee489a1e"
     },
     "addons/NativeAdrenoMetal.bundle/gpu-build.json": {
       "mode": 420,
-      "bytes": 2825,
-      "sha256": "0188f8fa5f71e1020a43f26110b1055b6ee36cd16dc0b30bdc622088c48fdb6f"
+      "bytes": 2826,
+      "sha256": "65155fcc16b586bd3475ba61a0aca8a3533fd576e4f78479097556d40f30005a"
     },
     "addons/NativeAdrenoMetal.bundle/libvulkan_freedreno.dylib": {
       "mode": 493,
       "bytes": 17475920,
-      "sha256": "cb1111b5ddd392112b9b88085daab561dddad838226ea1625397bf29202d3466"
+      "sha256": "7ca155862ed5f7371e70089d5cdf6314bfd6697c6e823328fb285f373c97eeba"
     },
     "addons/NativeAdrenoMetal.publish": {
       "mode": 420,
@@ -61,10 +61,10 @@
     }
   },
   "owner_cdhashes": [
-    "38f010eb7adb715db590d40c7d27e3c783bc8656",
     "3dd19ecadbfdcd0c62772e75ab5a304ae1e91cc3",
     "45f55d762e4127e05bb9dbb08ab1938a33a0fd4e",
-    "7ad3cb74fe8e37cb85b6074311d803fe1ad7dea2"
+    "4e705fac7982377ad40ad8ce3b1a0034bf4efdb8",
+    "5b23beb806918aca94038cbcec8c1167fe677a71"
   ],
   "original_trust_sha256": "095605d6abf4e82545579930d54a3476dfac35f754c504f87b456daa058cb9d4",
   "original_modules": [
@@ -85,9 +85,9 @@
   "earlyboot_program": "/usr/libexec/HorizonSetup",
   "service_cache_modified": false,
   "owner_constraint_categories": {
-    "38f010eb7adb715db590d40c7d27e3c783bc8656": 0,
     "3dd19ecadbfdcd0c62772e75ab5a304ae1e91cc3": 0,
     "45f55d762e4127e05bb9dbb08ab1938a33a0fd4e": 5,
-    "7ad3cb74fe8e37cb85b6074311d803fe1ad7dea2": 0
+    "4e705fac7982377ad40ad8ce3b1a0034bf4efdb8": 0,
+    "5b23beb806918aca94038cbcec8c1167fe677a71": 0
   }
 }

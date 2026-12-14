@@ -87,6 +87,22 @@ empty poster table can coexist. An empty table by itself does not prove a
 failure to read file attributes. Confirm that the SQLite probe reached the
 expected file before attributing a migration failure to that path.
 
+The failure format names the target version first and the failed iteration
+second. A failure with target 61 and iteration 59 has not reached the
+regular SQLite file test. During iteration 59 the three directory URLs
+must be readable and report NSURLFileProtectionNone. Do not correlate a
+persisted migration failure with a kernel capture without matching boots.
+
+The poster masks summarize replies for the entire boot, across retries.
+Bits 0 to 3 correspond to version 59, bits 4 to 7 to version 60, and bits
+8 to 11 to version 61. In each group the low to high bits represent the
+version directory, Extensions, GalleryCache and main database. Ignore
+the database bit in 59. Access and missing-attribute masks cover the
+three directories. The attr and fd masks distinguish effective class D
+from other successful replies. Both can appear for one path. Missing
+bits mean no matching observation. They cannot establish the value of a
+cached Foundation property or the order of the probes.
+
 Test the default entry on the existing Data volume. Observe the wallpaper
 after unlock and swipe in and out of App Library. Confirm the store stays
 open, check which phone manifests and image layers are requested, and

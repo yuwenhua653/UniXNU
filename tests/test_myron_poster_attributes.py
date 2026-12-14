@@ -362,7 +362,33 @@ int main(void) {
  assert(strstr(out,"[PosterBoard directory Extensions useraccess]\nstore_version=59\ngetattr_errno=13\nattribute_returned=0\n["));
  assert(strstr(out,"[PosterBoard directory GalleryCache protection]\nstore_version=60\ngetattr_errno=0\nattribute_returned=1\nprotection_class=3\n"));
  assert(!strstr(out,"01234567") && !strstr(out,"protection_class=4"));
+ // Continue observing later versions and failed retries after all first
+ // native answers are already occupied. A retry never erases a failure.
+ assert(poster_masks[PosterReadable] == 0x41);
+ assert(poster_masks[PosterNoClassAttr] == 2 && poster_masks[PosterNoAccessAttr] == 2);
+ dir.name="Extensions"; dir.path=BASE "61/Extensions";
+ myron_poster_attr_observe(&proc,&dir,both,both,0,3,0);
+ myron_poster_attr_observe(&proc,&dir,both,both,0,7,0);
+ assert(poster_masks[PosterReadable] == 0x241 && poster_masks[PosterNoRead] == 0x200);
+ assert(poster_masks[PosterClassD] == 0); // native value alone is not the packed reply
+ dir.path=BASE "58/Extensions"; myron_poster_attr_observe(&proc,&dir,both,0,0,0,13);
+ dir.path=BASE "62/Extensions"; myron_poster_attr_observe(&proc,&dir,both,0,0,0,13);
+ assert(poster_masks[PosterNoClassAttr] == 2 && poster_masks[PosterNoAccessAttr] == 2);
+ dir.name="59"; dir.path=BASE "59";
  test_replies();
+ // Main DB in 60. Exclude the three companion files, the root and all
+ // failed copyouts. Attrlist and descriptor replies have distinct masks.
+ assert((poster_masks[PosterClassD] & 0xff0) == 0x80);
+ assert((poster_masks[PosterFdD] & 0xff0) == 0x80);
+ assert((poster_masks[PosterOtherClass] & 0xff0) == 0x80);
+ assert((poster_masks[PosterFdOther] & 0xff0) == 0x80);
+ myron_poster_store_reply(4,61,0,4,0,0,1,0);
+ myron_poster_store_reply(4,59,0,4,0,0,1,0);
+ assert((poster_masks[PosterClassD] & 0xff8) == 0x880);
+ assert((poster_masks[PosterFdD] & 0xff8) == 0x80);
+ n=0; myron_log_poster_attrs(out,sizeof(out),&n);
+ assert(strstr(out,"poster_readable=577\n") && strstr(out,"poster_no_read=512\n"));
+ assert(!strstr(out,"01234567") && !strstr(out,"/var"));
  static const char native_db[]="PBFPosterExtensionDataStoreSQLiteDatabase.sqlite3";
  struct componentname db_name={native_db,(int)sizeof(native_db)-1,ISLASTCN};
  struct componentname gallery={"GalleryCache",12,ISLASTCN};

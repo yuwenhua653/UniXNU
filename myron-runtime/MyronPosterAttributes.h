@@ -1,10 +1,25 @@
 // SPDX-License-Identifier: MIT
-// Immutable, bounded observations of the attributes native PosterBoard requested.
+// Bounded observations of the attributes native PosterBoard requested.
 enum { PosterRoles = 3, PosterStoreRoot = PosterRoles + 4, PosterReplySlots = PosterStoreRoot + 1 };
 static struct {
  unsigned state, version, error, returned, value;
 } poster_attrs[PosterRoles][2];
 static unsigned poster_complete;
+
+// Version 59 checks directories only. For each of 59, 60, 61 reserve
+// four bits for the directory, Extensions, GalleryCache and the main DB.
+// Keep both outcomes across retries. A later successful probe must not
+// erase an earlier failed one. No paths or row values are recorded.
+enum { PosterReadable, PosterNoRead, PosterNoAccessAttr, PosterNoClassAttr,
+       PosterClassD, PosterOtherClass, PosterFdD, PosterFdOther, PosterMaskCount };
+static unsigned poster_masks[PosterMaskCount];
+
+static void poster_seen(unsigned field, unsigned version, unsigned role) {
+ if (version < 59 || version > 61 || role > PosterRoles ||
+     (version == 59 && role == PosterRoles)) return;
+ unsigned shift = (version - 59) * 4 + role;
+ __atomic_fetch_or(&poster_masks[field], 1u << shift, __ATOMIC_RELAXED);
+}
 
 unsigned myron_poster_attrs_pending(unsigned wanted) {
  unsigned done = __atomic_load_n(&poster_complete, __ATOMIC_RELAXED);
@@ -86,6 +101,9 @@ void myron_poster_store_reply(unsigned slot, unsigned version, unsigned native_c
                                   unsigned readonly, unsigned opt_in, unsigned via_fd) {
  if (!slot || slot > PosterReplySlots) return;
  unsigned index = slot - 1, expected = 0;
+ unsigned field = via_fd ? (effective_class == 4 ? PosterFdD : PosterFdOther) :
+                           (effective_class == 4 ? PosterClassD : PosterOtherClass);
+ poster_seen(field, version, index);
  if (via_fd) __atomic_fetch_add(&poster_fcntl_replies[index], 1, __ATOMIC_RELAXED);
  if (!__atomic_compare_exchange_n(&poster_store_reply[index].state, &expected, 1, 0,
                                   __ATOMIC_RELAXED, __ATOMIC_RELAXED)) return;
@@ -103,6 +121,14 @@ void myron_poster_attrs_record(const char *path, unsigned wanted, unsigned retur
  unsigned version;
  int role = poster_role(path, &version);
  if (role < 0) return;
+ if (wanted & 2u) {
+  unsigned field = error || !(returned & 2u) ? PosterNoAccessAttr :
+                   ((access & 4u) ? PosterReadable : PosterNoRead);
+  poster_seen(field, version, (unsigned)role);
+ }
+ if ((wanted & 1u) && (error || !(returned & 1u)))
+  poster_seen(PosterNoClassAttr, version, (unsigned)role);
+ if (!myron_poster_attrs_pending(wanted)) return;
  for (unsigned k = 0; k < 2; ++k) {
   unsigned bit = 1u << k, expected = 0;
   if (!(wanted & bit) || !__atomic_compare_exchange_n(&poster_attrs[role][k].state,
@@ -142,5 +168,13 @@ static void myron_log_poster_attrs(char *out, size_t cap, size_t *at) {
   log_number(out,cap,at,"dir_class_opt_in=",poster_store_reply[r].opt_in);
   unsigned count = __atomic_load_n(&poster_fcntl_replies[r], __ATOMIC_RELAXED);
   if (count) log_number(out,cap,at,directory ? "fcntl_dir_reads=" : "fcntl_file_reads=",count);
+ }
+ static const char *const fields[PosterMaskCount] = {
+  "poster_readable=", "poster_no_read=", "poster_access_missing=", "poster_class_missing=",
+  "poster_attr_d=", "poster_attr_other=", "poster_fd_d=", "poster_fd_other="
+ };
+ for (unsigned i = 0; i < PosterMaskCount; ++i) {
+  unsigned mask = __atomic_load_n(&poster_masks[i], __ATOMIC_RELAXED);
+  if (mask) log_number(out,cap,at,fields[i],mask);
  }
 }

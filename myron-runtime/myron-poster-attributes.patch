@@ -18,7 +18,7 @@
 +	unsigned wanted = (requested & ATTR_CMN_DATA_PROTECT_FLAGS ? 1u : 0u) |
 +	    (requested & ATTR_CMN_USERACCESS ? 2u : 0u);
 +	if (!wanted || !vp || vnode_vtype(vp) != VDIR ||
-+	    !myron_poster_attrs_pending(wanted) || !ctx || !vfs_context_proc(ctx) ||
++	    !ctx || !vfs_context_proc(ctx) ||
 +	    strcmp(vfs_context_proc(ctx)->p_name, "PosterBoard") != 0) {
 +		return;
 +	}

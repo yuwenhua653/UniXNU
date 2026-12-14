@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: MIT
-"""Read-only, bounded metadata for PosterBoard. No SQL, row values or paths in the report."""
+"""Bounded PosterBoard diagnostics. No SQL, row values or paths in the report."""
 import struct
+
+LIMIT = 1024 * 1024
+TABLES = ('poster', 'posterMetadata', 'posterAttributes', 'posterRoles', 'posterRoleMembership')
 
 
 def phone_catalog(fs, wallpaper):
@@ -38,8 +41,97 @@ def _header(page):
                 root_cells=int.from_bytes(page[103:105], 'big'))
 
 
-def checkpoint_info(fs, db, wal):
-    """Only report page-one fields for a valid committed prefix. No file materialization."""
+def _model(image):
+    """Compare the 24A446 table inventory and version marker in isolated RAM."""
+    try:
+        import sqlite3
+    except ImportError:
+        return {'status': 'sqlite_unavailable'}
+    if not hasattr(sqlite3.Connection, 'deserialize'):
+        return {'status': 'deserialize_unavailable'}
+    if image[18:20] not in (b'\x01\x01', b'\x02\x02'):
+        return {'status': 'unsupported_header'}
+    # deserialize cannot open WAL-mode databases. Only this private copy
+    # contains the applied frames and may be treated as a standalone file.
+    image[18:20] = b'\x01\x01'
+    con = None
+    try:
+        con = sqlite3.connect(':memory:', cached_statements=0)
+        con.deserialize(bytes(image))
+        con.execute('PRAGMA trusted_schema=OFF')
+        con.execute('PRAGMA temp_store=MEMORY')
+        con.execute('PRAGMA query_only=ON')
+        con.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, LIMIT)
+        con.setlimit(sqlite3.SQLITE_LIMIT_ATTACHED, 0)
+        con.setlimit(sqlite3.SQLITE_LIMIT_COLUMN, 128)
+        budget = iter(range(500))
+        con.set_progress_handler(lambda: next(budget, None) is None, 1000)
+        # Exclude views and virtual tables from metadata reads. Only issue
+        # constant queries, and never return arbitrary names or contents.
+        tables = dict(con.execute(
+            "SELECT name, rootpage FROM sqlite_master WHERE type='table' "
+            "AND name NOT LIKE 'sqlite_%' LIMIT 129"))
+        if len(tables) > 128:
+            return {'status': 'too_many_tables'}
+        result = dict(status='checked', tables_match=set(tables) == set(TABLES),
+                      missing=[name for name in TABLES if name not in tables],
+                      extra_count=len(set(tables) - set(TABLES)), version='no_table')
+        if 'posterMetadata' not in tables:
+            return result
+        if not tables['posterMetadata']:
+            return dict(result, version='not_stored')
+
+        def allow(action, table, column, database, context):
+            if context is None and (action == sqlite3.SQLITE_SELECT or
+                    (action == sqlite3.SQLITE_READ and database == 'main' and
+                     table == 'posterMetadata' and column in ('key', 'value'))):
+                return sqlite3.SQLITE_OK
+            return sqlite3.SQLITE_DENY
+
+        con.set_authorizer(allow)
+        try:
+            values = list(con.execute(
+                "SELECT CAST(m.value AS TEXT) = '2' FROM main.posterMetadata AS m "
+                "WHERE m.key = 'version' LIMIT 2"))
+        except sqlite3.Error:
+            return dict(result, version='unreadable')
+        result['version'] = ('missing' if not values else 'duplicate' if len(values) > 1
+                             else 'matches_2' if values[0][0] == 1 else 'other')
+        return result
+    except (sqlite3.Error, ValueError, OverflowError):
+        return {'status': 'schema_unavailable'}
+    finally:
+        if con is not None:
+            con.close()
+
+
+def _snapshot(fs, db, main, size, wal, commit, pages):
+    total = main[1]
+    if total > LIMIT or pages > LIMIT // size:
+        return {'status': 'snapshot_over_limit'}
+    if not total or total % size or not pages:
+        return {'status': 'incomplete_snapshot'}
+    raw = fs.prefix(db, total)
+    if raw is None or raw[1] != total or len(raw[0]) != total or raw[0][:108] != main[0]:
+        return {'status': 'main_changed'}
+    image = bytearray(raw[0][:pages * size])
+    present = len(image) // size
+    image.extend(bytes(pages * size - len(image)))
+    added = set()
+    for i in range(commit):
+        pos = 32 + i * (size + 24)
+        number = _be(wal, pos)
+        if number <= pages:
+            image[(number - 1) * size:number * size] = wal[pos + 24:pos + 24 + size]
+            if number > present:
+                added.add(number)
+    if present + len(added) != pages or (_header(image) or {}).get('page_size') != size:
+        return {'status': 'incomplete_snapshot'}
+    return _model(image)
+
+
+def checkpoint_info(fs, db, wal, *, journal=False):
+    """Inspect a stable APFS checkpoint. Never open the phone database with SQLite."""
     main = fs.prefix(db, 108)
     if main is None:
         return {'status': 'main_unavailable'}
@@ -47,16 +139,26 @@ def checkpoint_info(fs, db, wal):
     if not page:
         return {'status': 'no_main_header'}
     out = {'main': page, 'status': 'no_wal'}
-    if wal is None:
+    def finish(buf=b'', commit=0):
+        if journal:
+            out['model'] = {'status': 'rollback_journal_present'}
+        else:
+            size = page['page_size']
+            out['model'] = _snapshot(fs, db, main, size, buf, commit,
+                                     out.get('committed_pages', main[1] // size))
         return out
+
+    if wal is None:
+        return finish()
     prefix = fs.prefix(wal, 32)
     if prefix is None:
         return dict(out, status='wal_unavailable')
     header, total = prefix
     out['wal_bytes'] = total
     if total == 0:
-        return dict(out, status='empty_wal')
-    if total > 1024 * 1024:
+        out['status'] = 'empty_wal'
+        return finish()
+    if total > LIMIT:
         return dict(out, status='wal_over_limit')
     if len(header) < 32:
         return dict(out, status='short_header')
@@ -93,4 +195,7 @@ def checkpoint_info(fs, db, wal):
             out.update(committed_pages=pages, committed_header=first)
     # Stale tails are possible after WAL reuse. This is neither an integrity
     # check of the whole database nor evidence that migration succeeded.
-    return dict(out, status='prefix_checked', valid_frames=valid, last_commit=commit, tail=tail)
+    out.update(status='prefix_checked', valid_frames=valid, last_commit=commit, tail=tail)
+    if not commit and tail != 'end':
+        return out
+    return finish(buf, commit)

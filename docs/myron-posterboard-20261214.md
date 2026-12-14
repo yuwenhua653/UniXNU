@@ -37,7 +37,7 @@ repeat during the session. The allocation log does not name the process.
 
 ## Build boundaries and checks
 
-Package #235 includes whole-frame timing, a count of short returns from
+The source selected for #235 includes whole-frame timing, a count of short returns from
 a dark grid or an explicit blank, per-client mapping counters, large
 optional BO allocation changes, and the four SQLite reply paths. Compare
 the display and GPU timestamps from the same boot. An all-dark sample
@@ -48,6 +48,25 @@ single-range descriptor change, short wait, and new Metal alignment are
 follow-up source. Verify and promote the new signed producer before making
 a package with all of them. A signed component from an older recipe cannot
 be substituted.
+
+The #235 macOS preflight stopped before compilation. Its changes still
+need a complete phone build. A separate Intel producer compiles the new
+Metal frontend. GPU owner peak MiB is relative to the assigned VA window.
+A descriptor refusal keeps its timestamp, size and span count together
+across successful retries. Each process name gets a separate error cursor
+for the four available rows. The watchdog skips a contended diagnostic
+write instead of waiting for a submission. These counters cannot establish
+that a Vulkan initialization error coincided with an App Library swipe.
+
+The original 24A446 inspection found 13 decodable HEIC files for 7565
+and an iPhone collection index containing the default. The original store
+checks the poster, posterMetadata, posterAttributes, posterRoles and
+posterRoleMembership tables and reads version 2 from posterMetadata.
+This marker is separate from SQLite user_version and the numbered
+directories. On an offline checkpoint the collector applies committed WAL
+frames to a bounded memory copy and checks only these known names and
+the version marker. A rollback journal, unreadable file, or oversized
+snapshot prevents this check. The phone database is never opened by SQLite.
 
 The recovery collector can embed myron-runtime/poster_checkpoint.py. Call
 phone_catalog on the OS wallpaper directory and checkpoint_info on each

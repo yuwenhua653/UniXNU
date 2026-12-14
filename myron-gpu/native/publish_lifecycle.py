@@ -141,7 +141,11 @@ static uint32_t myron_gpu_failure_ms[4],myron_gpu_short_polls[2];''')
     auto noteView=[&](IOReturn result,NativeAdrenoMemory *bo) {
         if(!view_stats_)return;
         if(result) {++view_stats_->failed;view_stats_->last=uint32_t(result);}
-        else ++view_stats_->created;
+        else {
+            ++view_stats_->created;
+            // Keep the last refusal's context together until the next failure.
+            if(view_stats_->failed)return;
+        }
         view_stats_->bytes=bo?uint32_t(bo->bytes()):0;
         view_stats_->spans=bo?uint32_t(bo->spanCount()):0;
         view_stats_->ms=g.clock.now_us?uint32_t(g.clock.now_us(g.clock.cookie)/1000):0;
@@ -160,12 +164,61 @@ static uint32_t myron_gpu_failure_ms[4],myron_gpu_short_polls[2];''')
     if(status){native_adreno_view_diag[3]''', '''    noteView(status,backing);
     IOLockUnlock(g.lock);
     if(status){native_adreno_view_diag[3]''')
-    text = replace(text, 'if(!strncmp(entry.name,who,sizeof entry.name)) {line=entry.text;break;}',
-                   '''if(!strncmp(entry.name,who,sizeof entry.name)) {
-                            const uint32_t ms=g.clock.now_us?uint32_t(g.clock.now_us(g.clock.cookie)/1000):0;
-                            __atomic_store_n(&myron_gpu_failure_ms[&entry-native_adreno_client_text],ms,__ATOMIC_RELAXED);
-                            line=entry.text;break;
-                        }''')
+    # Report bytes arrive as individual IOKit calls. Do not leave a process-
+    # global cursor pointing at whichever client started a message last.
+    # A watchdog must never wait behind a GPU submission or snapshot.
+    text = replace(text, 'struct NativeAdrenoClientText native_adreno_client_text[4];',
+                   '''struct NativeAdrenoClientText native_adreno_client_text[4];
+static unsigned myron_report_busy;''')
+    start = text.index('            /* 0x7ffe starts a line')
+    end = text.index('            return kIOReturnUnsupported;', start)
+    text = text[:start] + '''            /* Myron per-process stream */
+            char who[20]={};
+            proc_selfname(who,sizeof who);
+            if(!who[0] || __atomic_exchange_n(&myron_report_busy,1u,__ATOMIC_ACQUIRE))
+                return kIOReturnUnsupported;
+            static char owner[2][20];
+            static unsigned lengths[6];
+            static bool inClient[4];
+            static_assert(sizeof(native_adreno_metal_diag.report)==64 &&
+                          sizeof(native_adreno_metal_diag.report2)==64 &&
+                          sizeof(native_adreno_client_text[0].text)==64,"report size");
+            const bool start=value==0x7fff || value==0x7ffe;
+            unsigned row=6;
+            if(start) {
+                // Invalidate a previous shared destination before switching.
+                for(auto &name:owner)if(!strncmp(name,who,sizeof name))name[0]=0;
+                for(unsigned i=0;i<4;++i)
+                    if(!strncmp(native_adreno_client_text[i].name,who,sizeof who))inClient[i]=false;
+                if(value==0x7ffe || !strncmp(who,"backboardd",sizeof who)) {
+                    row=value==0x7ffe?0:1;
+                    strlcpy(owner[row],who,sizeof owner[row]);
+                }
+            } else {
+                for(unsigned i=0;i<2;++i)if(!strncmp(owner[i],who,sizeof who))row=i;
+            }
+            if(row==6) {
+                for(unsigned i=0;i<4;++i) {
+                    auto &entry=native_adreno_client_text[i];
+                    if(start && !entry.name[0])strlcpy(entry.name,who,sizeof entry.name);
+                    if(strncmp(entry.name,who,sizeof entry.name))continue;
+                    if(!start && !inClient[i])break;
+                    inClient[i]=true;
+                    row=i+2;
+                    if(start)myron_gpu_failure_ms[i]=g.clock.now_us?uint32_t(g.clock.now_us(g.clock.cookie)/1000):0;
+                    break;
+                }
+            }
+            if(row<6) {
+                char *line=row==0?native_adreno_metal_diag.report:
+                           row==1?native_adreno_metal_diag.report2:native_adreno_client_text[row-2].text;
+                unsigned &length=lengths[row];
+                if(start) {memset(line,0,64);length=0;}
+                else if(value<0x7100 && length<63) {line[length++]=char(value&0xff);line[length]=0;}
+            }
+            __atomic_store_n(&myron_report_busy,0u,__ATOMIC_RELEASE);
+            /* End Myron per-process stream */
+''' + text[end:]
     return text
 
 

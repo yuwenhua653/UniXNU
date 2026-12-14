@@ -36,6 +36,10 @@ def patch(text, replace):
     return text
 
 def patch_client(source, header, replace):
+    # The two publisher paths report a high-water mark relative to the
+    # client's VA window. Opening a fresh window resets the raw peak to 0.
+    header = replace(header, 'uint64_t windowPeak() const {return window_peak_;}',
+                     'uint64_t windowPeak() const {return window_peak_>window_start_?window_peak_-window_start_:0;}')
     header = replace(header, '    uint64_t next_handle_=1;', '''    // Protected by the same resource gate as allocBoInner.
     size_t optional_miss_bytes_=0;
     unsigned optional_skips_=0;

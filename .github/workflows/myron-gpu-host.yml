@@ -35,6 +35,10 @@ jobs:
           python-version: '3.12'
       - name: Reconstruct the actual board source
         run: python3 myron27-build.py --source-only
+      - name: Check PosterBoard store replies and WAL snapshots
+        run: |
+          python3 tests/test_myron_poster_attributes.py --device "$RUNNER_TEMP/myron-iphone27/device/myron27" --cc clang
+          python3 tests/test_myron_poster_checkpoint.py -v
       - name: Check addon mount and Metal publication on Linux
         run: |
           python3 myron-runtime/test_gpu_addon_mount.py

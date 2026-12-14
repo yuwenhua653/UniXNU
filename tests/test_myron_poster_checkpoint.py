@@ -20,6 +20,80 @@ class Files:
 
 
 class Checkpoint(unittest.TestCase):
+    @unittest.skipUnless(hasattr(sqlite3.Connection, 'deserialize'), 'SQLite deserialize unavailable')
+    def test_24a446_inventory_checks_only_committed_model(self):
+        with tempfile.TemporaryDirectory() as d:
+            db = Path(d) / 'model.db'
+            con = sqlite3.connect(db)
+            try:
+                con.execute('pragma page_size=4096')
+                con.execute('pragma journal_mode=wal')
+                con.execute('pragma wal_autocheckpoint=0')
+                con.execute('begin')
+                for name in cp.TABLES:
+                    con.execute(f'create table {name}(key text, value text)')
+                con.execute("insert into posterMetadata values('private_key','private_value')")
+                con.execute("insert into posterMetadata values('version','2')")
+                con.commit()
+                main = db.read_bytes()
+                path = Path(str(db) + '-wal')
+                wal = path.read_bytes()
+                read = lambda w: cp.checkpoint_info(Files(), main, w)
+                report = read(wal)
+                self.assertEqual(report['committed_header']['user_version'], 0)
+                self.assertEqual(report['model'], dict(status='checked', tables_match=True,
+                                 missing=[], extra_count=0, version='matches_2'))
+                self.assertFalse(read(None)['model']['tables_match'])
+                self.assertNotIn('private', json.dumps(report))
+                con.execute("update posterMetadata set value='private' where key='version'")
+                con.commit()
+                changed = path.read_bytes()
+                self.assertEqual(read(changed)['model']['version'], 'other')
+                self.assertEqual(read(changed[:-1])['model'], report['model'])
+                # Make the last frame checksum-valid but uncommitted.
+                frame = bytearray(changed[len(wal):])
+                self.assertEqual(len(frame), 4096 + 24)
+                frame[4:8] = bytes(4)
+                order = '>' if wal[3] & 1 else '<'
+                prev = cp.struct.unpack_from('>II', wal, len(wal) - 4096 - 8)
+                sums = cp._checksum(frame[:8] + frame[24:], order, prev)
+                cp.struct.pack_into('>II', frame, 16, *sums)
+                pending = read(wal + frame)
+                self.assertEqual(pending['valid_frames'], pending['last_commit'] + 1)
+                self.assertEqual(pending['model'], report['model'])
+                con.execute('drop table posterRoles')
+                con.execute('create table private_test(k)')
+                con.execute("insert into posterMetadata values('version', '2')")
+                con.commit()
+                mixed = read(path.read_bytes())
+                self.assertEqual(mixed['model'], dict(status='checked', tables_match=False,
+                                 missing=['posterRoles'], extra_count=1, version='duplicate'))
+                self.assertNotIn('private', json.dumps(mixed))
+                con.execute("delete from posterMetadata where key='version'")
+                con.commit()
+                self.assertEqual(read(path.read_bytes())['model']['version'], 'missing')
+            finally:
+                con.close()
+            standalone = db.read_bytes()
+            self.assertEqual(cp.checkpoint_info(Files(), standalone, b'')['model']['version'], 'missing')
+            self.assertEqual(cp.checkpoint_info(Files(), standalone, None, journal=True)['model'],
+                             {'status': 'rollback_journal_present'})
+            self.assertEqual(cp.checkpoint_info(Files(), standalone + bytes(cp.LIMIT), None)['model'],
+                             {'status': 'snapshot_over_limit'})
+
+    @unittest.skipUnless(hasattr(sqlite3.Connection, 'deserialize'), 'SQLite deserialize unavailable')
+    def test_view_cannot_supply_metadata(self):
+        with tempfile.TemporaryDirectory() as d:
+            db = Path(d) / 'view.db'
+            con = sqlite3.connect(db)
+            try:
+                con.execute("create view posterMetadata as select 'version' as key, '2' as value")
+            finally:
+                con.close()
+            result = cp.checkpoint_info(Files(), db.read_bytes(), None)
+            self.assertEqual(result['model']['version'], 'no_table')
+            self.assertIn('posterMetadata', result['model']['missing'])
+
     def test_phone_index_and_collection_manifest_are_distinct(self):
         tree = {'Collections': {'Collection.wallpaperCollection': 1, 'Collections.plist': 2},
                 'DefaultWallpapers~iphone.plist': 1}

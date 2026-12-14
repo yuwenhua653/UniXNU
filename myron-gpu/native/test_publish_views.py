@@ -73,6 +73,9 @@ int main(){
         # distinguishable, including on the very first BO of a new client.
         start=source.index('IOReturn AGXDeviceUserClient::clientMemoryForType(')
         end=source.index('/* Fence waits as the callers see them',start)
+        header=(root/'source/NativeAdreno/NativeAdrenoUserClient.h').read_text()
+        start_peak=header.index('uint64_t windowPeak() const {')
+        peak=header[start_peak:header.index('}',start_peak)+1]
         stats=source[source.index('struct MyronViewStats {'):source.index('static MyronViewStats myron_gpu_view_log')]
         fixture=r'''
 #include <cassert>
@@ -98,7 +101,7 @@ struct NativeAdrenoMemory {
  struct Span {uint64_t physical,bytes;} table[2]={{4096,4096},{12288,4096}};
  size_t count=2;
  size_t spanCount(){return count;}
- size_t bytes(){return 8192;}
+ size_t bytes(){return table[0].bytes+(count==2?table[1].bytes:0);}
  Span *spans(){return table;}
 };
 struct Core{NativeAdrenoMemory bo;NativeAdrenoMemory *memoryForToken(unsigned t){return t==3?&bo:nullptr;}};
@@ -108,7 +111,7 @@ struct IOMemoryDescriptor {
  void release(){assert(refs);if(!--refs)delete this;}
  static IOMemoryDescriptor *withAddressRange(uint64_t phys,uint64_t size,IOOptionBits flags,void*){
   ++singleRequests;
-  assert(phys==UINT64_C(0x210001000)&&size==8192&&flags==(kIODirectionInOut|kIOMemoryTypePhysical64));
+  assert(phys==UINT64_C(0x210001000)&&(size==8192||size==4096)&&flags==(kIODirectionInOut|kIOMemoryTypePhysical64));
   return failDescriptor?nullptr:new IOMemoryDescriptor;
  }
  static IOMemoryDescriptor *withAddressRanges(IOAddressRange *r,UInt32 n,IOOptionBits,void*){
@@ -135,6 +138,13 @@ struct AGXDeviceUserClient{
 };
 CLIENT_METHOD
 int main(){
+ struct Window {uint64_t window_start_,window_peak_; WINDOW_PEAK};
+ Window w{0x60000000,0};
+ assert(w.windowPeak()==0);
+ w.window_peak_=0x68000000;
+ assert((w.windowPeak()>>20)==128);
+ w.window_start_=0;
+ assert(w.windowPeak()==0x68000000);
  AGXDeviceUserClient c,b;MyronViewStats icons{},other{};c.view_stats_=&icons;b.view_stats_=&other;
  auto request=[](AGXDeviceUserClient &client,unsigned token,IOReturn result){
   IOOptionBits options=0;IOMemoryDescriptor *memory=nullptr;
@@ -147,25 +157,32 @@ int main(){
  assert(icons.failed==1&&icons.last==kIOReturnNoMemory&&!icons.spans);
  now=21999;failDescriptor=true;request(c,3,kIOReturnNoMemory);failDescriptor=false;
  assert(icons.failed==2 && icons.bytes==8192 && icons.spans==2 && icons.ms==21);
+ c.storage.bo.count=1;c.storage.bo.table[0]={UINT64_C(0x210001000),4096};
  now=23000;request(c,3,0);now=30000;request(c,3,0);
- assert(icons.created==1 && icons.reused==1 && icons.last==kIOReturnNoMemory && icons.ms==23);
+ assert(icons.created==1 && icons.reused==1 && icons.last==kIOReturnNoMemory && icons.ms==21);
+ assert(icons.bytes==8192 && icons.spans==2);
+ c.view_error_=kIOReturnNotReady;request(c,4,kIOReturnNotReady);
+ assert(icons.failed==3 && icons.last==kIOReturnNotReady && icons.ms==30 && !icons.bytes && !icons.spans);
  request(b,4,kIOReturnNotFound);
- assert(other.failed==1 && other.last==kIOReturnNotFound && !other.bytes && other.ms==30 && icons.failed==2);
+ assert(other.failed==1 && other.last==kIOReturnNotFound && !other.bytes && other.ms==30 && icons.failed==3);
  b.view_error_=kIOReturnNotReady;request(b,3,kIOReturnNotReady);
  assert(other.failed==2 && other.last==kIOReturnNotReady);
- AGXDeviceUserClient single,multi;
+ AGXDeviceUserClient single,multi;MyronViewStats good{};multi.view_stats_=&good;
+ now=39000;request(multi,3,0);
+ assert(good.created==1 && !good.failed && good.bytes==8192 && good.spans==2 && good.ms==39);
+ AGXDeviceUserClient overflow;
  failRanges=true;
- request(multi,3,kIOReturnNoMemory);
+ request(overflow,3,kIOReturnNoMemory);
  auto &bo=single.storage.bo;
  bo.count=1;bo.table[0]={UINT64_C(0x210001000),8192};
- unsigned before=arrayRequests;
+ unsigned before=arrayRequests,beforeSingle=singleRequests;
  failDescriptor=true;request(single,3,kIOReturnNoMemory);failDescriptor=false;
  request(single,3,0);request(single,3,0);
- assert(singleRequests==2 && arrayRequests==before); // cache hit, no temporary array
+ assert(singleRequests==beforeSingle+2 && arrayRequests==before); // cache hit, no temporary array
  puts("PASS: 64-bit single range with array allocation disabled, descriptor failure, cache reuse");
  puts("PASS: actual per-owner descriptor creation, reuse, table/descriptor refusal, inactive token, clock and isolation");
 }
-'''.replace('STATS',stats).replace('CLIENT_METHOD',source[start:end])
+'''.replace('WINDOW_PEAK',peak).replace('STATS',stats).replace('CLIENT_METHOD',source[start:end])
         path=root/'lookup.cpp';path.write_text(fixture)
         subprocess.run([cxx,'-std=c++20','-Wall','-Wextra','-Werror','-fsanitize=undefined',path,'-o',root/'lookup'],check=True)
         subprocess.run([root/'lookup'],check=True)

@@ -456,6 +456,14 @@ def write_posterboard_queries(cache, path, *, store_only=False):
    '-[PBFPosterExtensionDataStoreMigrator _mostUpToDateValidDataStoreToMigrateFrom]',
    '-[PBFPosterExtensionDataStoreMigrator migrateDataStoreToCurrentVersion:]',
    '+[PBFPosterExtensionDataStoreMigrator migrateDataStoreAtBaseURL:fromVersion:toVersion:cleanupAfterMigrationSucceeds:error:]',
+   '-[PBFPosterExtensionDataStoreMigrator performPosterBundleIdentifierMigrationIfNeeded:]',
+   '-[PBFPosterExtensionDataStoreXPCServiceGlue _lock_performNecessaryMigrationsForDataStoreAtURL:shouldForce:error:]',
+   '-[PBFPosterExtensionDataStoreXPCServiceGlue _lock_reapEntirePosterBoardDataStore]',
+   '-[PBFPosterExtensionDataStoreSQLiteDatabase validateDatabaseWithError:]',
+   '-[_PBFPosterExtensionDataStoreSQLiteDatabaseImpl setup]',
+   '-[_PBFPosterExtensionDataStoreSQLiteDatabaseImpl validateDatabaseWithError:]',
+   '-[_PBFPosterExtensionDataStoreSQLiteDatabaseImpl version]',
+   '-[PBFPosterModelStoreCoordinator ensureFileSystemIntegrity]',
    '-[PBFPosterExtensionDataStoreXPCServiceGlue _lock_fixFileProtections]')
   for method in methods:
    hits=[addr for addr,labels in names.items() if method in labels]
@@ -599,6 +607,9 @@ def main():
    summary=write_index(cache,out/'library-index.json')
    write_compositor_sites(cache,out/'compositor-sites.json')
    write_posterboard_queries(cache,out/'posterboard-sites.json')
+   # Keep migration checks with the matching crash-site index. The presence
+   # of a valid SQLite header does not establish a usable poster model.
+   write_posterboard_queries(cache,out/'poster-store.json',store_only=True)
  summary.update(result='passed',source_volume=raw,kernel_built=False,phone_accessed=False,
   original_files_modified=False,source_commit=os.environ.get('GITHUB_SHA','unknown'))
  (out/'index-report.json').write_text(json.dumps(summary,indent=2)+'\n')

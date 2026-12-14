@@ -33,7 +33,7 @@ def main():
         assert "vap->va_dataprotect_class =" not in added
         io_patch = (options.device / "patches/xnu/myron-poster-io.patch").read_text()
         additions = "\n".join(line[1:] for line in io_patch.splitlines() if line.startswith("+"))
-        io_helper = additions[additions.index("static __attribute__((noinline)) void"):]
+        io_helper = additions[additions.index("static inline bool\nmyron_phone_manifest"):]
         (root / "open.h").write_text(io_helper[:io_helper.index("\n#endif")] + "\n")
         for call in ("want_create ? 2 : 1, active", "3, active",
                      "0, 0, 0, _err", "4, 1, protection, _err", "5, returned, returned"):
@@ -116,7 +116,8 @@ static const char *kernel_strnstr(const char *s,const char *needle,size_t cap) {
 #include "open.h"
 #undef strstr
 #undef strnstr
-#define BASE "/private/var/mobile/Containers/Data/Application/01234567-89ab-cdef-0123-456789abcdef/Library/Application Support/PRBPosterExtensionDataStore/"
+#define STORE_BASE "/private/var/mobile/Containers/Data/Application/01234567-89ab-cdef-0123-456789abcdef/Library/Application Support/PRBPosterExtensionDataStore"
+#define BASE STORE_BASE "/"
 // Mock only the native reply envelope. Use XNU hook code for all Myron decisions.
 struct envelope {
  int bulk,kind,user,active,supported,return_valid,pack_invalid,capacity,room,error;
@@ -299,6 +300,20 @@ static void test_replies(void) {
     BASE "061/" DATABASE, BASE "61/" DATABASE "-shm2",BASE "61/" DATABASE "-x",
     BASE "4294967296/" DATABASE,NULL};
  for (unsigned i=0;i<sizeof(other)/sizeof(*other);++i) { v.path=other[i]; KEEP_ZERO(); }
+ v.path=STORE_BASE; KEEP_ZERO();
+ v.kind=VDIR;
+ assert(query(&p,&v,ok)==4);
+ assert(!descriptor_class(p,&v,0,1,0,&ret) && ret==4);
+ assert(!descriptor_class(p,&v,2,1,0,&ret) && ret==2);
+ unsigned version=123;
+ assert(poster_role(v.path,&version)==-1 && version==0);
+ n=0; myron_log_poster_attrs(out,sizeof(out),&n);
+ assert(strstr(out,"directory store_root reply]\nstore_version=0\nnative_class=0\neffective_class=4\n"));
+ mount_flags=MNT_CPROTECT; assert(query(&p,&v,ok)==0);
+ mount_flags=0;
+ v.path=BASE; assert(query(&p,&v,ok)==0);
+ v.path=STORE_BASE "Backup"; assert(query(&p,&v,ok)==0);
+ v.path=BASE "0"; assert(query(&p,&v,ok)==0);
  #undef KEEP_ZERO
  #undef DATABASE
 }
@@ -467,6 +482,49 @@ int main(void) {
  n=0;myron_log_poster_io(out,sizeof(out),&n);
  assert(strstr(out,"kind=stock_manifest op=compound_open ok=0 failures=1 errno=2 "));
  assert(!strstr(out,"sample.heic") && !strstr(out,"7565") && !strstr(out,"iOS 17"));
+ // A phone-specific index lookup can fail before open, then fall back to
+ // the generic index. The collection's own manifest is a different file.
+ memset(poster_io,0,sizeof(poster_io));
+ memset(poster_lookup,0,sizeof(poster_lookup));
+ struct vnode indexes={VDIR,"Collections","/Library/Wallpaper/Collections",&mount};
+ struct vnode wallroot={VDIR,"Wallpaper","/Library/Wallpaper",&mount};
+ struct componentname phone={"Collections~iphone.plist+tail",sizeof("Collections~iphone.plist")-1,ISLASTCN};
+ struct componentname generic={"Collections.plist",sizeof("Collections.plist")-1,ISLASTCN};
+ struct componentname ipad={"Collections~ipad.plist",sizeof("Collections~ipad.plist")-1,ISLASTCN};
+ myron_poster_discovery(&proc,&indexes,&phone,false,ENOENT); // unrelated client
+ strcpy(proc.p_name,"CollectionsPoster");
+ myron_poster_discovery(&proc,&indexes,&ipad,false,ENOENT);
+ myron_poster_discovery(&proc,&indexes,&phone,true,EACCES);
+ myron_poster_discovery(&proc,&indexes,&phone,false,EKEEPLOOKING);
+ myron_poster_discovery(&proc,&wallroot,&phone,false,ENOENT);
+ assert(!poster_io[PosterCollectionsPhone][6].failed);
+ myron_poster_discovery(&proc,&indexes,&phone,false,ENOENT);
+ myron_poster_discovery(&proc,&indexes,&phone,false,EACCES);
+ myron_poster_discovery(&proc,&indexes,&generic,false,0);
+ myron_observe_poster_io(&proc,&indexes,&generic,1,0,0,0);
+ assert(poster_io[PosterCollectionsPhone][6].failed==1 && poster_io[PosterCollectionsPhone][6].first_errno==ENOENT);
+ assert(poster_io[PosterCollectionsPhone][7].failed==1 && poster_io[PosterCollectionsPhone][7].first_errno==EACCES);
+ assert(poster_io[PosterCollectionsGeneric][6].ok==1 && poster_io[PosterCollectionsGeneric][1].ok==1);
+ assert(!poster_io[PosterCollection][6].failed && !poster_io[PosterCollectionsPhone][9].failed);
+ mount.f_mntonname="/private/var";
+ strcpy(proc.p_name,"PosterBoard");
+ myron_poster_discovery(&proc,&dir,&phone,false,ENOENT);
+ assert(!poster_io[PosterStoreOther][6].failed);
+ mount.f_mntonname="/";
+ struct componentname rootfiles[]={
+    {"DefaultWallpapers.plist",sizeof("DefaultWallpapers.plist")-1,ISLASTCN},
+    {"DefaultWallpapers~iphone.plist",sizeof("DefaultWallpapers~iphone.plist")-1,ISLASTCN},
+    {"Wallpapers.plist",sizeof("Wallpapers.plist")-1,ISLASTCN},
+    {"Wallpapers~iphone.plist",sizeof("Wallpapers~iphone.plist")-1,ISLASTCN}};
+ const unsigned kinds[]={PosterDefaultsGeneric,PosterDefaults,PosterWallpapersGeneric,PosterWallpapersPhone};
+ for (unsigned i=0;i<4;++i) {
+    myron_poster_discovery(&proc,&wallroot,&rootfiles[i],false,0);
+    assert(poster_io[kinds[i]][6].ok==1);
+ }
+ n=0;myron_log_poster_io(out,sizeof(out),&n);
+ assert(strstr(out,"kind=stock_collections_phone op=lookup ok=0 failures=1 errno=2 "));
+ assert(strstr(out,"kind=stock_collections_generic op=compound_open ok=1 failures=0 errno=0 "));
+ assert(!strstr(out,".plist") && !strstr(out,"/Library") && !strstr(out,"poster_lookup "));
  return 0;
 }
 ''')

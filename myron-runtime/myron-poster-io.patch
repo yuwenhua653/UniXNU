@@ -39,12 +39,24 @@
  void boot_progress_user_pac(const struct boot_progress_user_pac_state *);
 --- a/bsd/vfs/kpi_vfs.c
 +++ b/bsd/vfs/kpi_vfs.c
-@@ -3563,6 +3563,100 @@
+@@ -3563,6 +3563,122 @@
   *		be returned by HFS from hfs_lookup, not including additional
   *		error code which may be propagated from underlying routines.
   */
 +#if defined(MYRON_EARLY_PROGRESS)
 +#include <kern/boot_progress.h>
++static inline bool
++myron_phone_manifest(const char *name, size_t size)
++{
++	/* Component names need not be NUL-terminated. */
++	if (size < sizeof("Wallpapers.plist") - 1) return false;
++#define MYRON_INDEX_IS(literal) (size == sizeof(literal)-1 && !memcmp(name, literal, sizeof(literal)-1))
++	return MYRON_INDEX_IS("Collections~iphone.plist") || MYRON_INDEX_IS("Collections.plist") ||
++	    MYRON_INDEX_IS("DefaultWallpapers~iphone.plist") || MYRON_INDEX_IS("DefaultWallpapers.plist") ||
++	    MYRON_INDEX_IS("Wallpapers~iphone.plist") || MYRON_INDEX_IS("Wallpapers.plist");
++#undef MYRON_INDEX_IS
++}
++
 +/* Observe the filesystem's own result without disturbing authorization or namei.
 + * Only the PosterBoard store and stock wallpaper clients qualify. No path is logged. */
 +static __attribute__((noinline)) void
@@ -63,7 +75,7 @@
 +	bool data = !strcmp(stats->f_mntonname, "/private/var");
 +	if (data ? !store : strcmp(stats->f_mntonname, "/") != 0) return;
 +	if (strcmp(stats->f_fstypename, "apfs")) return;
-+	if (operation >= 4 && !data) return;
++	if (operation >= 4 && !data && operation != 6 && operation != 7) return;
 +	if (cnp && (!(cnp->cn_flags & ISLASTCN) || cnp->cn_namelen <= 0 ||
 +	    cnp->cn_namelen > 80 || !cnp->cn_nameptr)) return;
 +	const char *cached = NULL;
@@ -82,7 +94,7 @@
 +	if (!data) candidate = candidate && ((size == 9 && !memcmp(name, "main.caml", 9)) ||
 +	    (size > 5 && (!memcmp(name + size - 5, ".HEIC", 5) ||
 +	                  !memcmp(name + size - 5, ".heic", 5))) ||
-+	    (size == 30 && !memcmp(name, "DefaultWallpapers~iphone.plist", 30)) ||
++	    myron_phone_manifest(name, size) ||
 +	    (size == 25 && !memcmp(name, "WallpaperCollection.plist", 25)) ||
 +	    (size == 15 && !memcmp(name, "Wallpaper.plist", 15)));
 +	char leaf[81];
@@ -111,6 +123,16 @@
 +	const char *name = cnp->cn_nameptr;
 +	int n = cnp->cn_namelen;
 +	if (n <= 0 || n > 80) return;
++	/* A missing phone index can fail before any open reaches VNOP_OPEN.
++	 * Limit these extra lookups to the OS root, including generic fallback. */
++	if (!mkdir_op && myron_phone_manifest(name, (size_t)n)) {
++		mount_t mp = parent ? vnode_mount(parent) : NULL;
++		if (mp && !strcmp(vfs_statfs(mp)->f_mntonname, "/")) {
++			unsigned op = result && result != ENOENT ? 7 : 6;
++			myron_observe_poster_io(ctx, parent, cnp, op, 0, 0, result);
++		}
++		return;
++	}
 +	/* Only version directories and the datastore's own fixed filenames. */
 +	static const char db[] = "PBFPosterExtensionDataStoreSQLiteDatabase.sqlite3";
 +	bool match = (n == 10 && !memcmp(name, "Extensions", 10)) ||
@@ -140,7 +162,7 @@
  errno_t
  VNOP_LOOKUP(vnode_t dvp, vnode_t *vpp, struct componentname *cnp, vfs_context_t ctx)
  {
-@@ -3576,6 +3670,9 @@
+@@ -3576,6 +3692,9 @@
  	a.a_context = ctx;
  
  	_err = (*dvp->v_op[vnop_lookup_desc.vdesc_offset])(&a);
@@ -150,7 +172,7 @@
  	if (_err == 0 && *vpp) {
  		DTRACE_FSINFO(lookup, vnode_t, *vpp);
  	}
-@@ -3633,6 +3730,12 @@
+@@ -3633,6 +3752,12 @@
  	}
  
  	_err = (*dvp->v_op[vnop_compound_open_desc.vdesc_offset])(&a);
@@ -163,7 +185,7 @@
  	if (want_create) {
  		if (_err == 0 && *vpp) {
  			DTRACE_FSINFO(compound_open, vnode_t, *vpp);
-@@ -3697,6 +3800,12 @@
+@@ -3697,6 +3822,12 @@
  	a.a_context = ctx;
  
  	_err = (*dvp->v_op[vnop_create_desc.vdesc_offset])(&a);
@@ -176,7 +198,7 @@
  	if (_err == 0 && *vpp) {
  		DTRACE_FSINFO(create, vnode_t, *vpp);
  	}
-@@ -3805,6 +3914,9 @@
+@@ -3805,6 +3936,9 @@
  	a.a_context = ctx;
  
  	_err = (*vp->v_op[vnop_open_desc.vdesc_offset])(&a);
@@ -186,7 +208,7 @@
  	DTRACE_FSINFO(open, vnode_t, vp);
  
  	return _err;
-@@ -3901,6 +4013,13 @@
+@@ -3901,6 +4035,13 @@
  	a.a_context = ctx;
  
  	_err = (*vp->v_op[vnop_getattr_desc.vdesc_offset])(&a);
@@ -200,7 +222,7 @@
  	DTRACE_FSINFO(getattr, vnode_t, vp);
  
  	return _err;
-@@ -3930,7 +4049,14 @@
+@@ -3930,7 +4071,14 @@
  	a.a_vap = vap;
  	a.a_context = ctx;
  
@@ -215,7 +237,7 @@
  	DTRACE_FSINFO(setattr, vnode_t, vp);
  
  #if CONFIG_APPLEDOUBLE
-@@ -5098,6 +5224,9 @@
+@@ -5098,6 +5246,9 @@
  	a.a_context = ctx;
  
  	_err = (*dvp->v_op[vnop_mkdir_desc.vdesc_offset])(&a);
@@ -225,7 +247,7 @@
  	if (_err == 0 && *vpp) {
  		DTRACE_FSINFO(mkdir, vnode_t, *vpp);
  	}
-@@ -5135,6 +5264,9 @@
+@@ -5135,6 +5286,9 @@
  	a.a_reserved = NULL;
  
  	_err = (*dvp->v_op[vnop_compound_mkdir_desc.vdesc_offset])(&a);

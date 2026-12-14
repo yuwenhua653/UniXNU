@@ -1,0 +1,65 @@
+# Myron iOS 27.0.1 on 24A446
+
+## What the phone showed
+
+On package #233 the two-core entry booted. PosterBoard queried the version,
+Extensions and GalleryCache directories on writable APFS with content protection
+off. The native value was 0 and the effective value was 4. The version 60 and
+61 SQLite files and their WAL and SHM files existed. Both directory trees
+still had empty Extensions and GalleryCache. The scene initializer trapped
+with a missing data store at the same PosterBoard image offset 0x266858.
+A zero main-file user_version alone cannot resolve what migration committed.
+
+The display accepted 1,247 frames with zero rejections. All 1,854 submissions
+retired. The icon service reported Vulkan -5. No captured timestamp ties this
+error to entering App Library. Pairs of contiguous allocation scan messages
+repeat during the session. The allocation log does not name the process.
+
+## Reference checks
+
+* [Xiaomi 17 phone catalogs](https://github.com/daisukiKaffuChino/UniXNU-pudding/blob/6571dfc1220614027e09e4a82239955628343cc5/scripts/pudding_var_overlay_mount.c#L1348-L1431)
+  address missing phone manifests under the iPadOS 17 profile. Inspect both
+  phone and generic indexes on the real iPhone OS image before considering
+  a replacement. Keep the iPhone12,1 donor, 7565 selection and both layers.
+* [Asteroids on iPhone 24A446](https://github.com/filipnavara/UniXNU-asteroids/blob/1913e0d160380435f443f5b37a0df9500eee35c6/README.md#L29-L31)
+  reports delayed working wallpaper. Its [Data volume policy](https://github.com/filipnavara/UniXNU-asteroids/blob/1913e0d160380435f443f5b37a0df9500eee35c6/package/BootWatchdogPolicy.c#L59-L66)
+  identifies inconsistent file protection metadata as a store viability issue.
+  Myron scopes compatibility to PosterBoard on this volume. The opt-in only
+  interprets a successful class-zero reply. There is no xattr write, access
+  change, catalog replacement, or store reset.
+* [Pudding GPU synchronization](https://github.com/daisukiKaffuChino/UniXNU-pudding/blob/6571dfc1220614027e09e4a82239955628343cc5/README.md)
+  is for direct DPU scanout. Myron retains its producer gate before conversion
+  and its own panel timings. A short wait outside the submission lock is
+  capped at one 100 microsecond delay per positive wait request.
+* [AdrenoMetal row alignment](https://github.com/UniXNU/AdrenoMetal/commit/e0d8c3c90323e7f52f6464d585a1d4d401bbd300)
+  is adapted to the pinned runtime. Both IOSurface queries return 16.
+  The rules for linear textures over ordinary buffers remain unchanged.
+
+## Build boundaries and checks
+
+Package #235 includes whole-frame timing, a count of short returns from
+a dark grid or an explicit blank, per-client mapping counters, large
+optional BO allocation changes, and the four SQLite reply paths. Compare
+the display and GPU timestamps from the same boot. An all-dark sample
+can be intentional. No frames are withheld or logged.
+
+The later root-directory check, top-level stock catalog event counters,
+single-range descriptor change, short wait, and new Metal alignment are
+follow-up source. Verify and promote the new signed producer before making
+a package with all of them. A signed component from an older recipe cannot
+be substituted.
+
+The recovery collector can embed myron-runtime/poster_checkpoint.py. Call
+phone_catalog on the OS wallpaper directory and checkpoint_info on each
+numbered database and optional WAL. The latter checks salt and rolling
+checksums, stops at the first incomplete or stale frame, and reports the
+page-one fields only through the last commit. The main header is reported
+separately. A file above the 1 MiB WAL bound is explicitly marked. Neither
+SQL nor row contents are exported. A valid prefix is insufficient to prove
+model health.
+
+Test the default entry on the existing Data volume. Observe the wallpaper
+after unlock and swipe in and out of App Library. Confirm the store stays
+open, check which phone manifests and image layers are requested, and
+compare the handoff counters on the same boot. No device result has been
+recorded yet for these changes.

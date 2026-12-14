@@ -6,7 +6,9 @@ extern int snprintf(char *, size_t, const char *, ...);
 #endif
 enum { PosterStoreDb, PosterStoreSidecar, PosterStoreOther, PosterStoreDir,
        PosterBackgroundCaml, PosterFloatingCaml, PosterBackgroundHeic, PosterFloatingHeic,
-       PosterDefaults, PosterCollection, PosterManifest, PosterIOKinds };
+       PosterDefaults, PosterCollection, PosterManifest, PosterDefaultsGeneric,
+       PosterCollectionsPhone, PosterCollectionsGeneric, PosterWallpapersPhone,
+       PosterWallpapersGeneric, PosterIOKinds };
 enum { PosterIOOps = 10 };
 static struct {
     unsigned ok, failed, first_errno, class_seen, first_error_class, class_on_error;
@@ -84,8 +86,18 @@ static int poster_ends(const char *s,const char *suffix) {
 static int poster_art_kind(const char *parent,const char *leaf) {
     // Match only the sealed catalog layout. A wallpaper manifest may be
     // enumerated without a renderer ever opening either selected animation.
-    if (!strcmp(parent,"/Library/Wallpaper") && !strcmp(leaf,"DefaultWallpapers~iphone.plist"))
-        return PosterDefaults;
+    if (!strcmp(parent,"/Library/Wallpaper")) {
+        if (!strcmp(leaf,"DefaultWallpapers~iphone.plist")) return PosterDefaults;
+        if (!strcmp(leaf,"DefaultWallpapers.plist")) return PosterDefaultsGeneric;
+        if (!strcmp(leaf,"Wallpapers~iphone.plist")) return PosterWallpapersPhone;
+        if (!strcmp(leaf,"Wallpapers.plist")) return PosterWallpapersGeneric;
+        return -1;
+    }
+    if (!strcmp(parent,"/Library/Wallpaper/Collections")) {
+        if (!strcmp(leaf,"Collections~iphone.plist")) return PosterCollectionsPhone;
+        if (!strcmp(leaf,"Collections.plist")) return PosterCollectionsGeneric;
+        return -1;
+    }
     const char *p=poster_after(parent,"/Library/Wallpaper/Collections/");
     if (!p) return -1;
     const char *end=strchr(p,'/');
@@ -168,7 +180,9 @@ void myron_poster_io_record(const char *parent,const char *leaf,unsigned data,un
 static void myron_log_poster_io(char *out,size_t cap,size_t *at) {
     static const char *const kinds[]={"store_db","store_sidecar","store_other","store_directory",
                                      "background_caml","floating_caml","background_heic","floating_heic",
-                                     "stock_defaults","stock_collection","stock_manifest"};
+                                     "stock_defaults","stock_collection","stock_manifest","stock_defaults_generic",
+                                     "stock_collections_phone","stock_collections_generic",
+                                     "stock_wallpapers_phone","stock_wallpapers_generic"};
     static const char *const ops[]={"open","compound_open","compound_create","create","set_protection","get_protection",
                                      "lookup","lookup_error","mkdir","mkdir_error"};
     static const char *const dirs[]={"version","Extensions","GalleryCache"};

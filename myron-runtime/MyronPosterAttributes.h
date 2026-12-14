@@ -50,6 +50,7 @@ static int poster_role(const char *path, unsigned *version) {
 static struct {
  unsigned state, version, native_class, effective_class, cprotect, readonly, opt_in;
 } poster_directory_reply[PosterRoles];
+static unsigned poster_fcntl_replies[PosterRoles];
 
 unsigned myron_poster_directory_slot(const char *path, unsigned *version) {
  return (unsigned)(poster_role(path, version) + 1);
@@ -57,9 +58,10 @@ unsigned myron_poster_directory_slot(const char *path, unsigned *version) {
 
 void myron_poster_directory_reply(unsigned slot, unsigned version, unsigned native_class,
                                   unsigned effective_class, unsigned cprotect,
-                                  unsigned readonly, unsigned opt_in) {
+                                  unsigned readonly, unsigned opt_in, unsigned via_fd) {
  if (!slot || slot > PosterRoles) return;
  unsigned index = slot - 1, expected = 0;
+ if (via_fd) __atomic_fetch_add(&poster_fcntl_replies[index], 1, __ATOMIC_RELAXED);
  if (!__atomic_compare_exchange_n(&poster_directory_reply[index].state, &expected, 1, 0,
                                   __ATOMIC_RELAXED, __ATOMIC_RELAXED)) return;
  poster_directory_reply[index].version = version;
@@ -111,5 +113,7 @@ static void myron_log_poster_attrs(char *out, size_t cap, size_t *at) {
   log_number(out,cap,at,"mnt_cprotect=",poster_directory_reply[r].cprotect);
   log_number(out,cap,at,"mnt_readonly=",poster_directory_reply[r].readonly);
   log_number(out,cap,at,"dir_class_opt_in=",poster_directory_reply[r].opt_in);
+  unsigned count = __atomic_load_n(&poster_fcntl_replies[r], __ATOMIC_RELAXED);
+  if (count) log_number(out,cap,at,"fcntl_dir_reads=",count);
  }
 }

@@ -24,6 +24,11 @@ def main():
         extract("capacity.h", "ab.myron_dir_requested = ab.myron_dir_requested &&")
         extract("pack.h", "uint32_t protection = vap->va_dataprotect_class;", "ATTR_PACK4((*abp), protection);")
         extract("complete.h", "if (!is_bulk && !error && uio_isuserspace(auio)")
+        # Extract the descriptor's original success/support checks and fallback.
+        fd = patch[patch.index("--- a/bsd/kern/kern_descrip.c"):]
+        assert "F_SETPROTECTIONCLASS" not in fd and "VNOP_SETATTR" not in fd
+        branch = "\n".join(line[1:] for line in fd.splitlines() if line.startswith((" ", "+")))
+        (root / "fcntl-reply.h").write_text(branch[branch.index("if (!error) {"):] + "\n")
         assert added.count("ATTR_PACK4((*abp), protection);") == 1
         assert "vap->va_dataprotect_class =" not in added
         io_patch = (options.device / "patches/xnu/myron-poster-io.patch").read_text()
@@ -148,6 +153,16 @@ static unsigned query(vfs_context_t ctx, vnode_t vp, struct envelope e) {
  return packed;
 }
 
+// Keep the 32-bit return slot unchanged on native failure or ENOTSUP.
+static int descriptor_class(struct proc context, vnode_t vp, unsigned native,
+                            unsigned supported, int err, int32_t *retval) {
+ struct vnode_attr va={1,native,supported};
+ int error=err;
+ #include "fcntl-reply.h"
+ assert(va.va_dataprotect_class==native);
+ return error;
+}
+
 static void test_replies(void) {
  const unsigned field=ATTR_CMN_DATA_PROTECT_FLAGS;
  const struct envelope ok={0,VDIR,1,1,1,1,0,12,4,0,field,field,0};
@@ -217,6 +232,24 @@ static void test_replies(void) {
   }
  }
  assert(poster_directory_reply[0].cprotect==1 && !poster_directory_reply[1].opt_in);
+ int32_t ret=-123;
+ for (unsigned i=0;i<sizeof(good)/sizeof(*good);++i) {
+  v.path=good[i]; ret=-123;
+  assert(descriptor_class(p,&v,0,1,EACCES,&ret)==EACCES && ret==-123);
+  assert(descriptor_class(p,&v,0,0,0,&ret)==ENOTSUP && ret==-123);
+  assert(!descriptor_class(p,&v,0,1,0,&ret) && ret==4);
+  for (unsigned c=1;c<=7;++c) assert(!descriptor_class(p,&v,c,1,0,&ret) && ret==(int32_t)c);
+ }
+ v.path=BASE "59"; mount_flags=MNT_CPROTECT;
+ assert(!descriptor_class(p,&v,0,1,0,&ret) && !ret);
+ mount_flags=MNT_RDONLY; assert(!descriptor_class(p,&v,0,1,0,&ret) && !ret);
+ mount_flags=0; boot_value=NULL; assert(!descriptor_class(p,&v,0,1,0,&ret) && !ret);
+ n=0; myron_log_poster_attrs(out,sizeof(out),&n);
+ assert(strstr(out,"fcntl_dir_reads=19\n") && strstr(out,"fcntl_dir_reads=8\n"));
+ boot_value="1"; strcpy(p.p_name,"SpringBoard"); assert(!descriptor_class(p,&v,0,1,0,&ret) && !ret);
+ strcpy(p.p_name,"PosterBoard"); v.kind=VREG; assert(!descriptor_class(p,&v,0,1,0,&ret) && !ret);
+ v.kind=VDIR; v.path=BASE "59/other";
+ assert(!descriptor_class(p,&v,0,1,0,&ret) && !ret && poster_fcntl_replies[0]==19);
 }
 int main(void) {
  char out[4096] = {0};
@@ -344,6 +377,33 @@ int main(void) {
  n=0;myron_log_poster_io(out,sizeof(out),&n);
  assert(strstr(out,"poster_lookup directory=GalleryCache ok=1 enoent=1 ok_min=59 ok_max=59\n"));
  assert(!strstr(out,"782394") && !strstr(out,"01234567") && !strstr(out,"PRBPoster") && !strstr(out,"/private/var"));
+ // The sealed catalog can be opened without selecting a matching resource.
+ #define STOCK_CATALOG "/Library/Wallpaper/Collections/iOS 17.wallpaperCollection"
+ struct vnode defaults={VREG,"DefaultWallpapers~iphone.plist","/Library/Wallpaper/DefaultWallpapers~iphone.plist",&mount};
+ struct vnode catalog={VREG,"WallpaperCollection.plist",STOCK_CATALOG "/WallpaperCollection.plist",&mount};
+ struct vnode manifest={VDIR,"7565.wallpaper",STOCK_CATALOG "/Wallpapers/7565.wallpaper",&mount};
+ struct componentname plist={"Wallpaper.plist",15,ISLASTCN};
+ mount.f_mntonname="/";
+ strcpy(proc.p_name,"CollectionsPoster");
+ myron_observe_poster_io(&proc,&defaults,NULL,0,0,0,0);
+ myron_observe_poster_io(&proc,&catalog,NULL,0,0,0,0);
+ myron_observe_poster_io(&proc,&manifest,&plist,1,0,0,ENOENT);
+ image.name="sample.heic";
+ image.path=STOCK "7565.iOS_17_Background-414w-896h@2x~iphone.ca/assets/sample.heic";
+ myron_observe_poster_io(&proc,&image,NULL,0,0,0,0);
+ assert(poster_io[PosterBackgroundHeic][0].ok==1);
+ assert(poster_io[PosterDefaults][0].ok==1 && poster_io[PosterCollection][0].ok==1);
+ assert(poster_io[PosterManifest][1].failed==1 && poster_io[PosterManifest][1].first_errno==ENOENT);
+ assert(poster_art_kind(STOCK_CATALOG "/Wallpapers/7565.wallpaper/tmp","Wallpaper.plist")==-1);
+ assert(poster_art_kind("/Library/Wallpaper/Collections/.wallpaperCollection","WallpaperCollection.plist")==-1);
+ assert(poster_art_kind(STOCK_CATALOG "/Wallpapers/.wallpaper","Wallpaper.plist")==-1);
+ assert(poster_art_kind("/private/var/Library/Wallpaper","DefaultWallpapers~iphone.plist")==-1);
+ strcpy(proc.p_name,"Preferences");
+ myron_observe_poster_io(&proc,&defaults,NULL,0,0,0,0);
+ assert(poster_io[PosterDefaults][0].ok==1);
+ n=0;myron_log_poster_io(out,sizeof(out),&n);
+ assert(strstr(out,"kind=stock_manifest op=compound_open ok=0 failures=1 errno=2 "));
+ assert(!strstr(out,"sample.heic") && !strstr(out,"7565") && !strstr(out,"iOS 17"));
  return 0;
 }
 ''')

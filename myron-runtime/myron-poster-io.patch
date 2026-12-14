@@ -39,7 +39,7 @@
  void boot_progress_user_pac(const struct boot_progress_user_pac_state *);
 --- a/bsd/vfs/kpi_vfs.c
 +++ b/bsd/vfs/kpi_vfs.c
-@@ -3563,6 +3563,96 @@
+@@ -3563,6 +3563,100 @@
   *		be returned by HFS from hfs_lookup, not including additional
   *		error code which may be propagated from underlying routines.
   */
@@ -80,7 +80,11 @@
 +	}
 +	bool candidate = size > 0 && size <= 80;
 +	if (!data) candidate = candidate && ((size == 9 && !memcmp(name, "main.caml", 9)) ||
-+	    (size > 5 && !memcmp(name + size - 5, ".HEIC", 5)));
++	    (size > 5 && (!memcmp(name + size - 5, ".HEIC", 5) ||
++	                  !memcmp(name + size - 5, ".heic", 5))) ||
++	    (size == 30 && !memcmp(name, "DefaultWallpapers~iphone.plist", 30)) ||
++	    (size == 25 && !memcmp(name, "WallpaperCollection.plist", 25)) ||
++	    (size == 15 && !memcmp(name, "Wallpaper.plist", 15)));
 +	char leaf[81];
 +	if (candidate) { memcpy(leaf, name, size); leaf[size] = 0; }
 +	if (cached) vnode_putname(cached);
@@ -136,7 +140,7 @@
  errno_t
  VNOP_LOOKUP(vnode_t dvp, vnode_t *vpp, struct componentname *cnp, vfs_context_t ctx)
  {
-@@ -3576,6 +3666,9 @@
+@@ -3576,6 +3670,9 @@
  	a.a_context = ctx;
  
  	_err = (*dvp->v_op[vnop_lookup_desc.vdesc_offset])(&a);
@@ -146,7 +150,7 @@
  	if (_err == 0 && *vpp) {
  		DTRACE_FSINFO(lookup, vnode_t, *vpp);
  	}
-@@ -3633,6 +3726,12 @@
+@@ -3633,6 +3730,12 @@
  	}
  
  	_err = (*dvp->v_op[vnop_compound_open_desc.vdesc_offset])(&a);
@@ -159,7 +163,7 @@
  	if (want_create) {
  		if (_err == 0 && *vpp) {
  			DTRACE_FSINFO(compound_open, vnode_t, *vpp);
-@@ -3697,6 +3796,12 @@
+@@ -3697,6 +3800,12 @@
  	a.a_context = ctx;
  
  	_err = (*dvp->v_op[vnop_create_desc.vdesc_offset])(&a);
@@ -172,7 +176,7 @@
  	if (_err == 0 && *vpp) {
  		DTRACE_FSINFO(create, vnode_t, *vpp);
  	}
-@@ -3805,6 +3910,9 @@
+@@ -3805,6 +3914,9 @@
  	a.a_context = ctx;
  
  	_err = (*vp->v_op[vnop_open_desc.vdesc_offset])(&a);
@@ -182,7 +186,7 @@
  	DTRACE_FSINFO(open, vnode_t, vp);
  
  	return _err;
-@@ -3901,6 +4009,13 @@
+@@ -3901,6 +4013,13 @@
  	a.a_context = ctx;
  
  	_err = (*vp->v_op[vnop_getattr_desc.vdesc_offset])(&a);
@@ -196,7 +200,7 @@
  	DTRACE_FSINFO(getattr, vnode_t, vp);
  
  	return _err;
-@@ -3930,7 +4045,14 @@
+@@ -3930,7 +4049,14 @@
  	a.a_vap = vap;
  	a.a_context = ctx;
  
@@ -211,7 +215,7 @@
  	DTRACE_FSINFO(setattr, vnode_t, vp);
  
  #if CONFIG_APPLEDOUBLE
-@@ -5098,6 +5220,9 @@
+@@ -5098,6 +5224,9 @@
  	a.a_context = ctx;
  
  	_err = (*dvp->v_op[vnop_mkdir_desc.vdesc_offset])(&a);
@@ -221,7 +225,7 @@
  	if (_err == 0 && *vpp) {
  		DTRACE_FSINFO(mkdir, vnode_t, *vpp);
  	}
-@@ -5135,6 +5260,9 @@
+@@ -5135,6 +5264,9 @@
  	a.a_reserved = NULL;
  
  	_err = (*dvp->v_op[vnop_compound_mkdir_desc.vdesc_offset])(&a);

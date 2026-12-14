@@ -1,6 +1,6 @@
 --- a/bsd/vfs/vfs_attrlist.c
 +++ b/bsd/vfs/vfs_attrlist.c
-@@ -78,7 +78,105 @@
+@@ -78,7 +78,120 @@
  /*
   * Structure describing the state of an in-progress attrlist operation.
   */
@@ -96,6 +96,21 @@
 +	}
 +	return reply->effective;
 +}
++
++/* F_GETPROTECTIONCLASS copies the filesystem class directly, without
++ * attr_pack_common. Use the same read-only interpretation on the same
++ * successful directory queries. Never modify the vnode or an errno. */
++uint32_t
++myron_poster_fcntl_class(vfs_context_t ctx, vnode_t vp, uint32_t native)
++{
++	struct myron_dir_reply reply = {0};
++	uint32_t value = myron_poster_dir_class(ctx, vp, native, &reply);
++	if (reply.slot) {
++		myron_poster_directory_reply(reply.slot, reply.version, native, value,
++		    reply.cprotect, reply.readonly, reply.opt_in, 1);
++	}
++	return value;
++}
 +#endif
 +
 +struct _attrlist_buf {
@@ -107,7 +122,7 @@
  	char    *base;
  	char    *fixedcursor;
  	char    *varcursor;
-@@ -2071,8 +2169,11 @@
+@@ -2071,8 +2184,11 @@
  		}
  #endif /* MAC */
  		VFS_DEBUG(ctx, vp, "ATTRLIST - granting perms %d", perms);
@@ -121,7 +136,7 @@
  			abp->actual.commonattr |= ATTR_CMN_USERACCESS;
  		} else if (is_bulk && VATTR_IS_SUPPORTED(vap, va_user_access)) {
  			ATTR_PACK4((*abp), perms);
-@@ -2140,7 +2241,15 @@
+@@ -2140,7 +2256,15 @@
  	}
  	if (alp->commonattr & ATTR_CMN_DATA_PROTECT_FLAGS) {
  		if (VATTR_IS_SUPPORTED(vap, va_dataprotect_class)) {
@@ -138,7 +153,7 @@
  			abp->actual.commonattr |= ATTR_CMN_DATA_PROTECT_FLAGS;
  		} else if (!return_valid || pack_invalid) {
  			ATTR_PACK4((*abp), 0);
-@@ -2852,8 +2961,14 @@
+@@ -2852,8 +2976,14 @@
      vfs_context_t ctx, int is_bulk, enum vtype vtype, ssize_t fixedsize,
      char *pathbuf)
  {
@@ -155,7 +170,7 @@
  		                         .relpathptr = NULL, .relpathlen = 0, .relpathbuflen = 0,
  		                         .REALpathptr = NULL, .REALpathlen = 0, .REALpathbuflen = 0};
  	ssize_t buf_size;
-@@ -3085,6 +3200,9 @@
+@@ -3085,6 +3215,9 @@
  	ab.varcursor = ab.base + fixedsize;
  	ab.needed = ab.allocated;
  
@@ -165,7 +180,7 @@
  	/* common attributes ************************************************/
  	error = attr_pack_common(ctx, (options & FSOPT_RETURN_REALDEV ? mp : NULL),
  	    vp, alp, &ab, vap, proc_is64, cnp, cnl, fullpathptr, fullpathlen,
-@@ -3161,11 +3279,28 @@
+@@ -3161,11 +3294,28 @@
  		 * uiomove does as well.
  		 */
  		uio_setresid(auio, buf_size - copy_size);
@@ -189,7 +204,7 @@
 +		if (ab.myron_dir.slot && (valid & ATTR_CMN_DATA_PROTECT_FLAGS)) {
 +			myron_poster_directory_reply(ab.myron_dir.slot, ab.myron_dir.version,
 +			    vap->va_dataprotect_class, ab.myron_dir.effective, ab.myron_dir.cprotect,
-+			    ab.myron_dir.readonly, ab.myron_dir.opt_in);
++			    ab.myron_dir.readonly, ab.myron_dir.opt_in, 0);
 +		}
 +	}
 +#endif
@@ -199,7 +214,7 @@
  		vnode_putname(vname);
  	}
  	if (fullpathptr) {
-@@ -3295,8 +3430,11 @@
+@@ -3295,8 +3445,11 @@
  	int             error;
  	int             return_valid;
  	int             pack_invalid;
@@ -213,7 +228,7 @@
  	UIO_STACKBUF(uio_buf, 1);
  	// must be true for fork attributes to be used as new common attributes
  	const int use_fork = (options & FSOPT_ATTR_CMN_EXTENDED) != 0;
-@@ -3502,10 +3640,15 @@
+@@ -3502,10 +3655,15 @@
  	}
  
  	error = vfs_attr_pack_internal(vp->v_mount, vp, auio, alp, options, va, NULL, ctx,
@@ -237,9 +252,40 @@
 +++ b/osfmk/kern/boot_progress.h
 @@ -60,3 +60,7 @@
 +unsigned myron_poster_directory_slot(const char *, unsigned *);
-+void myron_poster_directory_reply(unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned);
++void myron_poster_directory_reply(unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned);
 +unsigned myron_poster_attrs_pending(unsigned);
 +void myron_poster_attrs_record(const char *, unsigned, unsigned, unsigned, unsigned, unsigned);
  void myron_desktop_exit(unsigned, int, int, unsigned, uint64_t, unsigned, uint64_t, uint64_t, const char *, unsigned, const struct boot_progress_exit_trace *);
  uint32_t boot_progress_current_cache_slide(void);
  void boot_progress_user_pac(const struct boot_progress_user_pac_state *);
+--- a/bsd/sys/vnode_internal.h
++++ b/bsd/sys/vnode_internal.h
+@@ -512,8 +512,12 @@
+ errno_t vn_create(vnode_t, vnode_t *, struct nameidata *, struct vnode_attr *, uint32_t, int, uint32_t*, vfs_context_t);
+ int     vn_mkdir(vnode_t dvp, vnode_t *vpp, struct nameidata *ndp, struct vnode_attr *vap, vfs_context_t ctx);
+ int     vn_rmdir(vnode_t dvp, vnode_t *vpp, struct nameidata *ndp, struct vnode_attr *vap, vfs_context_t ctx);
+ 
++#if defined(MYRON_EARLY_PROGRESS)
++uint32_t myron_poster_fcntl_class(vfs_context_t, vnode_t, uint32_t);
++#endif
++
+ int     vn_getxattr(vnode_t, const char *, uio_t, size_t *, int, vfs_context_t);
+ int     vn_setxattr(vnode_t, const char *, uio_t, int, vfs_context_t);
+ int     vn_removexattr(vnode_t, const char *, int, vfs_context_t);
+ int     vn_listxattr(vnode_t, uio_t, size_t *, int, vfs_context_t);
+--- a/bsd/kern/kern_descrip.c
++++ b/bsd/kern/kern_descrip.c
+@@ -4521,9 +4521,13 @@
+ 		VATTR_WANTED(&va, va_dataprotect_class);
+ 		error = VNOP_GETATTR(vp, &va, &context);
+ 		if (!error) {
+ 			if (VATTR_IS_SUPPORTED(&va, va_dataprotect_class)) {
++#if defined(MYRON_EARLY_PROGRESS)
++				*retval = myron_poster_fcntl_class(&context, vp, va.va_dataprotect_class);
++#else
+ 				*retval = va.va_dataprotect_class;
++#endif
+ 			} else {
+ 				error = ENOTSUP;
+ 			}
+ 		}

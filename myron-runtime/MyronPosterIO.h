@@ -5,7 +5,8 @@
 extern int snprintf(char *, size_t, const char *, ...);
 #endif
 enum { PosterStoreDb, PosterStoreSidecar, PosterStoreOther, PosterStoreDir,
-       PosterBackgroundCaml, PosterFloatingCaml, PosterBackgroundHeic, PosterFloatingHeic, PosterIOKinds };
+       PosterBackgroundCaml, PosterFloatingCaml, PosterBackgroundHeic, PosterFloatingHeic,
+       PosterDefaults, PosterCollection, PosterManifest, PosterIOKinds };
 enum { PosterIOOps = 10 };
 static struct {
     unsigned ok, failed, first_errno, class_seen, first_error_class, class_on_error;
@@ -74,21 +75,31 @@ static int poster_ends(const char *s,const char *suffix) {
 }
 
 static int poster_art_kind(const char *parent,const char *leaf) {
+    // Match only the sealed catalog layout. A wallpaper manifest may be
+    // enumerated without a renderer ever opening either selected animation.
+    if (!strcmp(parent,"/Library/Wallpaper") && !strcmp(leaf,"DefaultWallpapers~iphone.plist"))
+        return PosterDefaults;
     const char *p=poster_after(parent,"/Library/Wallpaper/Collections/");
     if (!p) return -1;
     const char *end=strchr(p,'/');
     static const char collection[]=".wallpaperCollection", wallpaper[]=".wallpaper";
-    if (!end || (size_t)(end-p)<=sizeof(collection)-1 ||
+    if (!end) return strlen(p)>sizeof(collection)-1 && poster_ends(p,collection) &&
+        !strcmp(leaf,"WallpaperCollection.plist") ? PosterCollection : -1;
+    if ((size_t)(end-p)<=sizeof(collection)-1 ||
         memcmp(end-(sizeof(collection)-1),collection,sizeof(collection)-1)) return -1;
     p=poster_after(end,"/Wallpapers/");
-    if (!p || !(end=strchr(p,'/')) || (size_t)(end-p)<=sizeof(wallpaper)-1 ||
+    if (!p) return -1;
+    end=strchr(p,'/');
+    if (!end) return strlen(p)>sizeof(wallpaper)-1 && poster_ends(p,wallpaper) &&
+        !strcmp(leaf,"Wallpaper.plist") ? PosterManifest : -1;
+    if ((size_t)(end-p)<=sizeof(wallpaper)-1 ||
         memcmp(end-(sizeof(wallpaper)-1),wallpaper,sizeof(wallpaper)-1)) return -1;
     const char *rest=poster_after(end+1,"7565.iOS_17_Background-414w-896h@2x~iphone.ca");
     int floating=!rest;
     if (floating) rest=poster_after(end+1,"7565.iOS_17_Floating-414w-896h@2x~iphone.ca");
     if (!rest) return -1;
     if (!*rest && !strcmp(leaf,"main.caml")) return floating?PosterFloatingCaml:PosterBackgroundCaml;
-    if (strcmp(rest,"/assets") || !poster_ends(leaf,".HEIC")) return -1;
+    if (strcmp(rest,"/assets") || !(poster_ends(leaf,".HEIC") || poster_ends(leaf,".heic"))) return -1;
     return floating?PosterFloatingHeic:PosterBackgroundHeic;
 }
 
@@ -144,7 +155,8 @@ void myron_poster_io_record(const char *parent,const char *leaf,unsigned data,un
 }
 static void myron_log_poster_io(char *out,size_t cap,size_t *at) {
     static const char *const kinds[]={"store_db","store_sidecar","store_other","store_directory",
-                                     "background_caml","floating_caml","background_heic","floating_heic"};
+                                     "background_caml","floating_caml","background_heic","floating_heic",
+                                     "stock_defaults","stock_collection","stock_manifest"};
     static const char *const ops[]={"open","compound_open","compound_create","create","set_protection","get_protection",
                                      "lookup","lookup_error","mkdir","mkdir_error"};
     static const char *const dirs[]={"version","Extensions","GalleryCache"};

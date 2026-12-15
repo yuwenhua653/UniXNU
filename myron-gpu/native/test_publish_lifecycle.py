@@ -106,7 +106,7 @@ public:
 CORE_STATUS
 CORE_UNMAP
 struct AGXDeviceUserClient {
- struct Stats{uint32_t cpu=0;} counters,*view_stats_=&counters;
+ struct Stats{uint32_t cpu=0;uint8_t query=0,info=0;} counters,*view_stats_=&counters;
  bool live_=true,view_teardown_=false;IOReturn view_error_=0,dropError=0;
  NativeAdrenoUserClient storage,*core_=&storage;
  bool kernel_=true;unsigned slot_=0;char name_[20]="kernel";int refs=1,terminates=0;
@@ -163,6 +163,21 @@ int main(){
  }
  g.clock={};
  puts("PASS: real GPU dispatch, zero timeout, one short recheck, subsequent sleeps, no lock during wait");
+ {
+  AGXDeviceUserClient probe,other;
+  auto query=[&](unsigned method){return probe.run(method,nullptr,0,nullptr,0);};
+  assert(!query(NativeAdrenoMethodQuery));
+  assert(probe.counters.query==1 && !probe.counters.info);
+  probe.view_error_=kIOReturnBusy;
+  assert(query(NativeAdrenoMethodGetDeviceInfo)==kIOReturnBusy && !probe.counters.info);
+  probe.view_error_=0;
+  assert(!query(NativeAdrenoMethodGetDeviceInfo) && probe.counters.info==1);
+  for(unsigned i=0;i<300;++i)assert(!query(NativeAdrenoMethodQuery));
+  assert(probe.counters.query==255 && probe.counters.info==1 && !probe.counters.cpu);
+  assert(!other.counters.query && !other.counters.info);
+  probe.view_stats_=nullptr;
+  assert(!query(NativeAdrenoMethodGetDeviceInfo) && probe.counters.info==1);
+ }
  assert(!c.run(NativeAdrenoMethodBoCpuMap,nullptr,0,nullptr,0) && c.counters.cpu==1);
  c.view_error_=kIOReturnBusy;
  assert(c.run(NativeAdrenoMethodBoCpuMap,nullptr,0,nullptr,0)==kIOReturnBusy && c.counters.cpu==1);

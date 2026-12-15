@@ -25,11 +25,12 @@ const uint8_t myron_touch_descriptor[] = {
 };
 const size_t myron_touch_descriptor_bytes = sizeof(myron_touch_descriptor);
 
-static int exchange(struct myron_touch *t, uint8_t reg, int read, size_t payload)
+static int exchange(struct myron_touch *t, uint8_t reg, int read, size_t payload, int *retried)
 {
     size_t total = 7 + payload + (read ? 2 : 0);
     int rc = -EIO;
     for (unsigned i = 0; i < 3; ++i) {
+        if (retried) *retried = i != 0;
         memset(t->tx, 0, total);
         memset(t->rx, 0, total);
         t->tx[0] = reg;
@@ -52,25 +53,39 @@ static int exchange(struct myron_touch *t, uint8_t reg, int read, size_t payload
     return rc;
 }
 
+static void finish_home(struct myron_touch *t, uint32_t *reason)
+{
+    if (t->home.contact) ++*reason;
+    t->home.contact = 0;
+    t->home.missing_down = 0;
+}
+
+static void clear_edge_history(struct myron_touch *t)
+{
+    t->home.clean_down = t->home.clean_up = 0;
+    if (t->home.missing_down) finish_home(t, &t->home.counts.cancelled);
+}
+
 int myron_touch_identify_and_start(struct myron_touch *t)
 {
     if (!t || !t->bus.transfer || !t->bus.delay_us) return -EINVAL;
     t->ready = 0;
-    t->home.contact = 0;
+    finish_home(t, &t->home.counts.cancelled);
+    clear_edge_history(t);
     t->chip_id = 0;
-    int rc = exchange(t, 0xa3, 1, 1);
+    int rc = exchange(t, 0xa3, 1, 1, NULL);
     if (rc) return rc;
     unsigned high = t->rx[7];
-    rc = exchange(t, 0x9f, 1, 1);
+    rc = exchange(t, 0x9f, 1, 1, NULL);
     if (rc) return rc;
     unsigned id = (high << 8) | t->rx[7];
     if (id != 0x3683 && id != 0x5672) return -ENODEV;
     t->chip_id = (uint16_t)id;
     for (unsigned i = 0; i < 3; ++i) {
-        rc = exchange(t, 0x9e, 0, 1); /* volatile TIC mode = 0 */
+        rc = exchange(t, 0x9e, 0, 1, NULL); /* volatile TIC mode = 0 */
         if (!rc) {
             t->bus.delay_us(t->bus.context, 1000);
-            rc = exchange(t, 0x9e, 1, 1);
+            rc = exchange(t, 0x9e, 1, 1, NULL);
         }
         if (!rc && !t->rx[7]) { t->ready = 1; return 0; }
         if (!rc) rc = -EIO;
@@ -123,38 +138,110 @@ static int submit_frame(struct myron_touch *t, const struct fts_myron_frame *f,
     }
     return rc;
 }
+/* A MOVE can be the first sample if the controller has already advanced.
+ * Only consider that case after a complete, uninterrupted, single-finger
+ * down/up pair. The first nonempty frame consumes the opportunity even if
+ * it is outside the narrow recovery zone. An empty v2 poll never arms it. */
+static int first_move_after_lift(struct myron_touch *t, const struct fts_myron_frame *frame,
+                                 uint16_t previous, uint32_t now_ms, int clean_v2)
+{
+    const unsigned down = t->home.clean_down, lifted = t->home.clean_up;
+    t->home.clean_down = t->home.clean_up = 0;
+    if (!clean_v2 || t->chip_id != 0x3683 || frame->count != 1) return 0;
+    const struct fts_myron_contact *c = frame->contacts;
+    if (!previous) {
+        if (c->flag == 0) t->home.clean_down = (uint8_t)(c->id + 1);
+        /* Keep an immediate trailing MOVE from reusing the prior UP. */
+        return c->flag == 2 && lifted && now_ms - t->home.clean_up_ms >= 40;
+    }
+    if (down == c->id + 1u && previous == (1u << c->id)) {
+        if (c->flag == 2) t->home.clean_down = (uint8_t)down;
+        if (c->flag == 1) {
+            t->home.clean_up = 1;
+            t->home.clean_up_ms = now_ms;
+        }
+    }
+    return 0;
+}
+
 /* FT3683 positions are in hundredths of one native panel pixel. The generic
  * touch HID reports carry no FromEdgeTip. Recognize only a deliberate bottom
  * swipe here, then let the consumer device send a Home press on the real lift. */
 static void track_home_swipe(struct myron_touch *t, const struct fts_myron_frame *frame,
-                             uint16_t previous, uint32_t now_ms)
+                             uint16_t previous, uint32_t now_ms, int clean_v2)
 {
-    if (frame->count > 1) {
-        t->home.contact = 0;
+    struct myron_home_counts *stats = &t->home.counts;
+    const int first_move = first_move_after_lift(t, frame, previous, now_ms, clean_v2);
+    if (frame->count > 1 || (t->home.missing_down &&
+        (!clean_v2 || !frame->count || frame->contacts[0].flag == 0))) {
+        finish_home(t, &stats->cancelled);
         return;
     }
     const struct fts_myron_contact *c = frame->count ? frame->contacts : NULL;
+    if (t->home.contact && c && t->home.contact != c->id + 1) {
+        finish_home(t, &stats->cancelled);
+        return;
+    }
+    /* Unsigned subtraction also handles a millisecond counter rollover. */
+    const uint32_t age = now_ms - t->home.started_ms;
+    if (t->home.contact && age > (t->home.missing_down ? 450u : 1200u)) {
+        finish_home(t, &stats->expired);
+        return;
+    }
     if (!frame->active) {
         /* V1 also has a genuine zero-contact snapshot. TIC-v2 empty polls never get here. */
-        if (t->home.contact && (!c || t->home.contact == c->id + 1) &&
-            now_ms - t->home.started_ms <= 1200 && t->home.start_y >= t->home.last_y + 144)
-            ++t->home.swipes;
-        t->home.contact = 0;
+        if (!t->home.contact) return;
+        const int rise = (int)t->home.start_y - t->home.last_y;
+        if (t->home.missing_down) {
+            if (rise >= 200) {
+                ++stats->recovered;
+                finish_home(t, &t->home.swipes);
+            } else finish_home(t, &stats->short_lifts);
+            return;
+        }
+        /* UP coordinates are not reliable. A quick, nearly straight flick
+         * may have only one usable move before UP. No Home on a pull-back. */
+        const int quick = rise >= 96 && age <= 350 && t->home.max_dx <= 48 &&
+                          t->home.last_y <= t->home.min_y + 24;
+        if (rise >= 144 || quick) {
+            if (rise < 144) ++stats->quick;
+            if (t->home.max_dx > 120) ++stats->angled;
+            finish_home(t, &t->home.swipes);
+        } else {
+            finish_home(t, t->home.min_y + 32 > t->home.start_y ? &stats->taps : &stats->short_lifts);
+        }
         return;
     }
     const unsigned x = c->x / 100, y = c->y / 100;
-    if (!previous && y >= 2608 - 72 && x >= 120 && x < 1200 - 120) {
+    const int bottom = y >= 2608 - 72 && x >= 120 && x < 1200 - 120;
+    const int outer = y >= 2608 - 128 && y < 2608 - 72 && x >= 400 && x < 800;
+    if (!previous && outer) ++stats->outer;
+    if (!previous && (bottom || (outer && first_move))) {
         t->home.contact = (uint8_t)(c->id + 1);
         t->home.started_ms = now_ms;
         t->home.start_x = (uint16_t)x;
         t->home.start_y = (uint16_t)y;
-        ++t->home.starts;
+        t->home.min_y = (uint16_t)y;
+        t->home.max_dx = 0;
+        t->home.missing_down = (uint8_t)outer;
+        if (outer) ++stats->late;
+        else ++t->home.starts;
     }
-    if (t->home.contact != c->id + 1 || now_ms - t->home.started_ms > 1200 ||
-        x > t->home.start_x + 120u || x + 120u < t->home.start_x) {
-        t->home.contact = 0;
+    if (!t->home.contact) return;
+    const unsigned dx = x >= t->home.start_x ? x - t->home.start_x : t->home.start_x - x;
+    if (dx > t->home.max_dx) t->home.max_dx = (uint16_t)dx;
+    if (t->home.missing_down && (dx > 64 || y > t->home.min_y + 24u)) {
+        finish_home(t, dx > 64 ? &stats->sideways : &stats->cancelled);
         return;
     }
+    /* Keep the original 120 px corridor. Beyond it, allow only a long,
+     * predominantly vertical swipe, including its final active sample. */
+    if (t->home.max_dx > 120 && (t->home.max_dx > 240 ||
+        y * 2 + t->home.max_dx * 3u > t->home.start_y * 2u)) {
+        finish_home(t, &stats->sideways);
+        return;
+    }
+    if (y < t->home.min_y) t->home.min_y = (uint16_t)y;
     t->home.last_y = (uint16_t)y;
 }
 
@@ -192,7 +279,9 @@ int myron_touch_read_contacts(struct myron_touch *t, myron_hid_submit submit, vo
     struct fts_myron_frame frame;
     const uint16_t previous = t->active;
     const uint8_t *data = t->rx + 7;
-    int rc = exchange(t, 1, 1, MYRON_FRAME_BYTES);
+    int retried = 0;
+    int rc = exchange(t, 1, 1, MYRON_FRAME_BYTES, &retried);
+    if (retried) clear_edge_history(t);
     if (!rc) {
         if (data[0] == 0xff && data[1] == 0xff) {
             rc = myron_touch_release(t, submit, context);
@@ -203,14 +292,17 @@ int myron_touch_read_contacts(struct myron_touch *t, myron_hid_submit submit, vo
         rc = decode_contacts(data, &frame);
     }
     if (!rc) rc = submit_frame(t, &frame, submit, context);
-    if (rc) t->home.contact = 0;
-    else track_home_swipe(t, &frame, previous, now_ms);
+    if (rc) {
+        finish_home(t, &t->home.counts.cancelled);
+        clear_edge_history(t);
+    } else track_home_swipe(t, &frame, previous, now_ms, !retried && (data[1] >> 4) == 2);
     return rc;
 }
 int myron_touch_release(struct myron_touch *t, myron_hid_submit submit, void *ctx)
 {
     const struct fts_myron_frame frame = {0};
     if (!t || !submit) return -EINVAL;
-    t->home.contact = 0; /* Controller reset, disconnect or forced recovery release. */
+    finish_home(t, &t->home.counts.cancelled); /* Controller reset, disconnect or forced recovery release. */
+    clear_edge_history(t);
     return submit_frame(t, &frame, submit, ctx);
 }

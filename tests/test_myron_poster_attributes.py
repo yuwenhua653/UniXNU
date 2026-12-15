@@ -551,6 +551,84 @@ int main(void) {
  assert(strstr(out,"kind=stock_collections_phone op=lookup ok=0 failures=1 errno=2 "));
  assert(strstr(out,"kind=stock_collections_generic op=compound_open ok=1 failures=0 errno=0 "));
  assert(!strstr(out,".plist") && !strstr(out,"/Library") && !strstr(out,"poster_lookup "));
+ // A bindfs open may also reach the backing APFS vnode. Check both
+ // channels independently. Installs and failed reads confer no reader bit.
+ memset(poster_io,0,sizeof(poster_io));
+ memset(poster_art_reads,0,sizeof(poster_art_reads));
+ #define WP_BG STOCK "7565.iOS_17_Background-414w-896h@2x~iphone.ca"
+ #define WP_FG STOCK "7565.iOS_17_Floating-414w-896h@2x~iphone.ca"
+ #define WP_STORE "/var/ngpu/myron-wallpaper-01ab23cd45ef6789"
+ mount.f_fstypename="bindfs";
+ mount.f_mntonname=WP_BG;
+ mount_flags=MNT_RDONLY;
+ struct vnode upper={VREG,"myron-00.png",WP_BG "/myron-00.png",&mount};
+ strcpy(proc.p_name,"launchd");
+ myron_observe_poster_io(&proc,&upper,NULL,0,0,0,0);
+ strcpy(proc.p_name,"MercuryPosterExtens");
+ myron_observe_poster_io(&proc,&upper,NULL,0,0,0,EACCES);
+ assert(!poster_art_reads[PosterBackgroundPng] && poster_io[PosterBackgroundPng][0].failed==1);
+ myron_observe_poster_io(&proc,&upper,NULL,0,0,0,0);
+ assert(poster_art_reads[PosterBackgroundPng]==(8u | 1u<<16));
+ strcpy(proc.p_name,"SpringBoard");
+ myron_observe_poster_io(&proc,&upper,NULL,0,0,0,0);
+ assert(poster_art_reads[PosterBackgroundPng]==(10u | 1u<<16));
+ struct componentname numbered={"myron-01.png+tail",12,ISLASTCN};
+ struct vnode anim={VDIR,"demo.ca",WP_BG,&mount};
+ myron_observe_poster_io(&proc,&anim,&numbered,1,0,0,0);
+ assert(poster_art_reads[PosterBackgroundPng]==(10u | 3u<<16));
+ numbered.cn_nameptr="myron-02.png";
+ myron_observe_poster_io(&proc,&anim,&numbered,1,0,0,0);
+ assert(poster_io[PosterBackgroundPng][1].ok==1);
+ numbered.cn_nameptr="myron-10.png";
+ mount.f_mntonname=WP_FG;
+ anim.path=WP_FG;
+ myron_observe_poster_io(&proc,&anim,&numbered,1,0,0,0);
+ assert(poster_art_reads[PosterFloatingPng]==(2u | 1u<<26));
+ assert(poster_art_kind(WP_FG,"myron-11.png")==-1);
+ assert(poster_art_kind(WP_FG,"myron-00.jpg")==-1);
+ assert(poster_art_kind(WP_FG,"myron--1.png")==-1);
+ assert(poster_art_kind(WP_FG,"myron-")==-1);
+ assert(poster_art_kind(WP_FG "/assets","myron-01.png")==-1);
+ assert(poster_art_kind(WP_FG "x","myron-01.png")==-1);
+ mount_flags=0;
+ myron_observe_poster_io(&proc,&anim,&numbered,1,0,0,0);
+ mount_flags=MNT_RDONLY;
+ mount.f_mntonname="/System/Library/Extensions";
+ myron_observe_poster_io(&proc,&anim,&numbered,1,0,0,0);
+ assert(poster_io[PosterFloatingPng][1].ok==1);
+ mount.f_mntonname="/private/var";
+ mount.f_fstypename="apfs";
+ mount_flags=0;
+ strcpy(proc.p_name,"backboardd");
+ anim.path="/private" WP_STORE "/F";
+ myron_observe_poster_io(&proc,&anim,&numbered,1,0,0,0);
+ assert(poster_art_reads[PosterBackingFloatingPng]==(4u | 1u<<26));
+ assert(poster_art_reads[PosterFloatingPng]==(2u | 1u<<26));
+ struct vnode backing={VREG,"main.caml",WP_STORE "/B/main.caml",&mount};
+ strcpy(proc.p_name,"PosterBoard");
+ myron_observe_poster_io(&proc,&backing,NULL,0,0,0,0);
+ assert(poster_art_reads[PosterBackingBackgroundCaml]==1u);
+ assert(!poster_art_reads[PosterBackgroundCaml]);
+ strcpy(proc.p_name,"CollectionsPosterExtension");
+ backing.path=WP_STORE "/F/main.caml";
+ myron_observe_poster_io(&proc,&backing,NULL,0,0,0,0);
+ assert(poster_art_reads[PosterBackingFloatingCaml]==32u);
+ assert(poster_backing_kind(WP_STORE "/F","main.caml")==PosterBackingFloatingCaml);
+ assert(poster_backing_kind(WP_STORE "/B","myron-01.png")==PosterBackingBackgroundPng);
+ assert(poster_backing_kind(WP_STORE "/F","myron-11.png")==-1);
+ assert(poster_backing_kind(WP_STORE "/B/other","myron-00.png")==-1);
+ assert(poster_backing_kind(WP_STORE "/other","myron-01.png")==-1);
+ assert(poster_backing_kind("/var/ngpu/myron-wallpaper-01ab23cd45ef678Z/B","main.caml")==-1);
+ assert(poster_backing_kind("/var/ngpu/myron-wallpaper-0/B","main.caml")==-1);
+ assert(poster_backing_kind("/var/mobile/Media/DCIM","myron-00.png")==-1);
+ n=0;myron_log_poster_io(out,sizeof(out),&n);
+ assert(strstr(out,"poster_art kind=background_png readers=0xa png_mask=0x3\n"));
+ assert(strstr(out,"poster_art kind=floating_png readers=0x2 png_mask=0x400\n"));
+ assert(strstr(out,"poster_art kind=backing_floating_png readers=0x4 png_mask=0x400\n"));
+ assert(strstr(out,"poster_art kind=backing_background_caml readers=0x1 png_mask=0x0\n"));
+ assert(strstr(out,"poster_art kind=backing_floating_caml readers=0x20 png_mask=0x0\n"));
+ assert(!strstr(out,"myron-") && !strstr(out,"01ab23") && !strstr(out,".png") &&
+        !strstr(out,"Mercury") && !strstr(out,"/Library"));
  return 0;
 }
 ''')

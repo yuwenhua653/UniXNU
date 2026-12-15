@@ -8,7 +8,13 @@ enum { PosterStoreDb, PosterStoreSidecar, PosterStoreOther, PosterStoreDir,
        PosterBackgroundCaml, PosterFloatingCaml, PosterBackgroundHeic, PosterFloatingHeic,
        PosterDefaults, PosterCollection, PosterManifest, PosterDefaultsGeneric,
        PosterCollectionsPhone, PosterCollectionsGeneric, PosterWallpapersPhone,
-       PosterWallpapersGeneric, PosterIOKinds };
+       PosterWallpapersGeneric, PosterBackgroundPng, PosterFloatingPng,
+       PosterBackingBackgroundCaml, PosterBackingFloatingCaml,
+       PosterBackingBackgroundPng, PosterBackingFloatingPng, PosterIOKinds };
+// Upper and backing vnode opens may describe a single read. Never sum
+// them. Low bits mark clients with a successful open. Bits 16..26 cover
+// the two or eleven known PNG indices, independent of retries per image.
+static unsigned poster_art_reads[PosterIOKinds];
 enum { PosterIOOps = 10 };
 static struct {
     unsigned ok, failed, first_errno, class_seen, first_error_class, class_on_error;
@@ -83,8 +89,31 @@ static int poster_ends(const char *s,const char *suffix) {
     return n>=k && !strcmp(s+n-k,suffix);
 }
 
+static int poster_png_index(const char *leaf,int floating) {
+    const char *digits=poster_after(leaf,"myron-");
+    if (!digits || digits[0]<'0' || digits[0]>'9' ||
+        digits[1]<'0' || digits[1]>'9' || strcmp(digits+2,".png")) return -1;
+    int index=(digits[0]-'0')*10+(digits[1]-'0');
+    return index<(floating?11:2)?index:-1;
+}
+
+static int poster_backing_kind(const char *parent,const char *leaf) {
+    const char *p=poster_after(parent,"/private/var/");
+    if (!p) p=poster_after(parent,"/var/");
+    if (!p || !(p=poster_after(p,"ngpu/myron-wallpaper-"))) return -1;
+    for (unsigned i=0;i<16;++i) {
+        char c=*p++;
+        if (!(c>='0' && c<='9') && !(c>='a' && c<='f')) return -1;
+    }
+    int floating=!strcmp(p,"/F");
+    if (!floating && strcmp(p,"/B")) return -1;
+    if (!strcmp(leaf,"main.caml")) return floating?PosterBackingFloatingCaml:PosterBackingBackgroundCaml;
+    if (poster_png_index(leaf,floating)<0) return -1;
+    return floating?PosterBackingFloatingPng:PosterBackingBackgroundPng;
+}
+
 static int poster_art_kind(const char *parent,const char *leaf) {
-    // Match only the sealed catalog layout. A wallpaper manifest may be
+    // Match only the stock catalog layout. A wallpaper manifest may be
     // enumerated without a renderer ever opening either selected animation.
     if (!strcmp(parent,"/Library/Wallpaper")) {
         if (!strcmp(leaf,"DefaultWallpapers~iphone.plist")) return PosterDefaults;
@@ -118,17 +147,22 @@ static int poster_art_kind(const char *parent,const char *leaf) {
     if (floating) rest=poster_after(end+1,"7565.iOS_17_Floating-414w-896h@2x~iphone.ca");
     if (!rest) return -1;
     if (!*rest && !strcmp(leaf,"main.caml")) return floating?PosterFloatingCaml:PosterBackgroundCaml;
+    if (!*rest && poster_png_index(leaf,floating)>=0) return floating?PosterFloatingPng:PosterBackgroundPng;
     if (strcmp(rest,"/assets") || !(poster_ends(leaf,".HEIC") || poster_ends(leaf,".heic"))) return -1;
     return floating?PosterFloatingHeic:PosterBackgroundHeic;
 }
 
 void myron_poster_io_record(const char *parent,const char *leaf,unsigned data,unsigned op,
                             unsigned error,unsigned requested,unsigned value,uintptr_t token,
-                            unsigned generation) {
+                            unsigned generation,unsigned reader) {
     if (op>=PosterIOOps || !*leaf || strchr(leaf,'/')) return;
     int kind;
     unsigned version=0;
-    if (data) {
+    if (data==2) {
+        if (op>1) return;
+        kind=poster_backing_kind(parent,leaf);
+        if (kind<0) return;
+    } else if (data) {
         int role=poster_role(parent,&version);
         if (op>=4 && (role<0 || role==0)) {
             // An attribute query on the version directory has the datastore as parent.
@@ -159,6 +193,11 @@ void myron_poster_io_record(const char *parent,const char *leaf,unsigned data,un
         if (kind<0) return;
     }
     if (!error) {
+        if (op<=1 && ((kind>=PosterBackgroundCaml && kind<=PosterFloatingHeic) || kind>=PosterBackgroundPng)) {
+            int index=poster_png_index(leaf,kind==PosterFloatingPng || kind==PosterBackingFloatingPng);
+            unsigned mask=(reader&63u) | (index>=0 ? 1u<<(16+index) : 0u);
+            __atomic_fetch_or(&poster_art_reads[kind],mask,__ATOMIC_RELAXED);
+        }
         if (requested && kind<=PosterStoreSidecar && op>=1 && op<=3) {
             __atomic_fetch_or(&poster_open_attrs[kind][op].classes,
                               1u<<(value<31?value:31),__ATOMIC_RELAXED);
@@ -182,7 +221,10 @@ static void myron_log_poster_io(char *out,size_t cap,size_t *at) {
                                      "background_caml","floating_caml","background_heic","floating_heic",
                                      "stock_defaults","stock_collection","stock_manifest","stock_defaults_generic",
                                      "stock_collections_phone","stock_collections_generic",
-                                     "stock_wallpapers_phone","stock_wallpapers_generic"};
+                                     "stock_wallpapers_phone","stock_wallpapers_generic",
+                                     "background_png","floating_png","backing_background_caml","backing_floating_caml",
+                                     "backing_background_png","backing_floating_png"};
+    _Static_assert(sizeof(kinds)/sizeof(kinds[0])==PosterIOKinds,"poster kind count");
     static const char *const ops[]={"open","compound_open","compound_create","create","set_protection","get_protection",
                                      "lookup","lookup_error","mkdir","mkdir_error"};
     static const char *const dirs[]={"version","Extensions","GalleryCache"};
@@ -217,6 +259,13 @@ static void myron_log_poster_io(char *out,size_t cap,size_t *at) {
                      kinds[k],ops[op],active,mask);
             log_text(out,cap,at,line);
         }
+    }
+    for (unsigned k=0;k<PosterIOKinds;++k) {
+        unsigned mask=__atomic_load_n(&poster_art_reads[k],__ATOMIC_RELAXED);
+        if (!mask) continue;
+        char line[100];
+        snprintf(line,sizeof(line),"poster_art kind=%s readers=0x%x png_mask=0x%x\n",kinds[k],mask&63u,mask>>16);
+        log_text(out,cap,at,line);
     }
     for (unsigned r=0;r<PosterRoles;++r) {
         unsigned ok=__atomic_load_n(&poster_lookup[r].ok,__ATOMIC_ACQUIRE);

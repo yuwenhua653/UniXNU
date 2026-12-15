@@ -174,13 +174,18 @@ prelink=u/'kits/XnuPrelink'""")
         'graphics-featureset-fallbacks = "APPLE5:APPLE4:APPLE3:APPLE3v1:APPLE2:APPLE1:GLES2,0"\n'
         'artwork-dynamic-displaymode = "0"\n'
         'artwork-display-gamut = "sRGB"')
-    shutil.copyfile(here/'wallpaper_catalog.py',d/'wallpaper_catalog.py')
+    for name in ('wallpaper_catalog.py','wallpaper_overlay.py','myron_wallpaper_art.py','MyronWallpaper.h'):
+        shutil.copyfile(here/name,d/name)
     replace(d/'prepare_userland.py', "            checkpoint('original-userland',evidence)",
         "            from wallpaper_catalog import verify_default_wallpaper\n"
         "            board_profile=tomllib.loads(Path(__file__).with_name('board.toml').read_text())\n"
         "            fallback=board_profile['adt']['product']['string']['compatible-device-fallback']\n"
         "            artwork=board_profile['adt']['product']['u32']\n"
         "            evidence['default_wallpaper']=verify_default_wallpaper(os_volume['path'],fallback,artwork=artwork,decode_images=True)\n"
+        "            if data_growth=='16':\n"
+        "                from wallpaper_overlay import plan_overlay\n"
+        "                evidence['wallpaper_overlay']=plan_overlay(os_volume['path'],evidence['default_wallpaper'],\n"
+        "                    Path(__file__).with_name('myron-wallpaper.json'))\n"
         "            checkpoint('original-userland',evidence)")
     from kernel_transport_integration import apply as apply_kernel_transport
     apply_kernel_transport(d,replace)
@@ -188,6 +193,12 @@ prelink=u/'kits/XnuPrelink'""")
     apply_gpu_addon(d,replace)
     from metal_payload_integration import apply as apply_metal_payload
     apply_metal_payload(d,replace)
+    # The final linked Mach-O must contain the original artwork and both mount
+    # points before the ordinary payload capacity and read-back checks run.
+    replace(d/'boot_assets.py',"            report['required_boot_arguments']+=['myron-data-grow=16']",
+        "            from wallpaper_overlay import verify_linked\n"
+        "            report['wallpaper_overlay']=verify_linked(kernel,Path(__file__).with_name('myron-wallpaper.json'))\n"
+        "            report['required_boot_arguments']+=['myron-data-grow=16']")
     from data_capacity import apply as apply_data_capacity
     apply_data_capacity(root,replace)
     from early_task_evidence import apply as apply_early_task_evidence

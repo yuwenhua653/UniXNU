@@ -77,8 +77,23 @@ def apply_swap_activity(board,replace):
     replace(p,'        if(half) {\n            // Every 32nd half-float frame:',
             '        if(half && native_gpu_trace_enabled()) {\n            // Every 32nd half-float frame:')
     replace(p,'extern "C" void myron_display_fence_poll(unsigned delayUs);',
-            'extern "C" void myron_display_fence_poll(unsigned delayUs);\n'
+            'extern "C" void myron_display_fence_poll(unsigned delayUs,unsigned reason);\n'
             'extern "C" void myron_display_frame(unsigned,uint64_t,uint64_t);')
+    # Reuse the query made for this timer. In MyronGpuFenceProvider.h detail[2]
+    # is 2 if the lock was unavailable. Neither that nor another unknown result
+    # is evidence of pending GPU work, and neither may unblock presentation.
+    replace(p,'        myron_display_fence_poll(delayUs);',
+            '        myron_display_fence_poll(delayUs,known?0u:(detail[2]==2?1u:2u));')
+    transport=display/'test_display_transport.py'
+    replace(transport,'static bool present=false,known=false;',
+            'static bool present=false,known=false,busy=false;')
+    replace(transport,'d[0]=d[1]=d[2]=0;return known;',
+            'd[0]=d[1]=0;d[2]=busy?2:0;return known;')
+    replace(transport,'static void myron_display_fence_poll(unsigned us){observedDelay=us;}',
+            'static void myron_display_fence_poll(unsigned us,unsigned reason){\n'
+            '    assert(reason==(known?0u:(busy?1u:2u)));observedDelay=us;\n}')
+    replace(transport,'    known=false;timer.fenceTick();assert(!timer.kicks && !timer.presented);',
+            '    known=false;busy=true;timer.fenceTick();assert(!timer.kicks && !timer.presented);busy=false;')
     replace(p,'            native_legacy_frame_observed(1,0,0,0,0,0);',
             '            myron_display_frame(0,nowUs(),sinceValidated(request));\n'
             '            native_legacy_frame_observed(1,0,0,0,0,0);')
@@ -97,18 +112,22 @@ def apply_swap_activity(board,replace):
     p=display/'MyronDisplayProbe.cpp'
     replace(p,'static uint32_t shortFencePolls, mediumFencePolls, longFencePolls;',
             'static uint32_t shortFencePolls, mediumFencePolls, longFencePolls;\n'
+            'static uint32_t pendingPolls, lockMissPolls, otherPolls;\n'
             'static uint32_t darkFrames, darkReturns, blankReturns, lateCopies, maxAgeUs;\n'
             'static uint32_t lastDarkMs, lastBlankMs, maxAgeAtMs;\n'
             'extern volatile uint32_t native_legacy_direct[14];')
     replace(p,'    for(unsigned i=0;i<sizeof(firstOpens)',r"""    if(used<cap-1) {
         n=snprintf(out+used,cap-used,
             "display_frames dark_grid=%u dark_return=%u blank_return=%u age_ge_17ms=%u max_age_us=%u fence_ge_8ms=%u max_fence_us=%u"
-            " dark_ms=%u blank_ms=%u max_age_at_ms=%u\n",
+            " dark_ms=%u blank_ms=%u max_age_at_ms=%u\n"
+            "display_poll_reason pending=%u lock_miss=%u unknown=%u\n",
             __atomic_load_n(&darkFrames,__ATOMIC_RELAXED),__atomic_load_n(&darkReturns,__ATOMIC_RELAXED),
             __atomic_load_n(&blankReturns,__ATOMIC_RELAXED),__atomic_load_n(&lateCopies,__ATOMIC_RELAXED),
             __atomic_load_n(&maxAgeUs,__ATOMIC_RELAXED),native_legacy_direct[13],native_legacy_direct[11],
             __atomic_load_n(&lastDarkMs,__ATOMIC_RELAXED),__atomic_load_n(&lastBlankMs,__ATOMIC_RELAXED),
-            __atomic_load_n(&maxAgeAtMs,__ATOMIC_RELAXED));
+            __atomic_load_n(&maxAgeAtMs,__ATOMIC_RELAXED),
+            __atomic_load_n(&pendingPolls,__ATOMIC_RELAXED),__atomic_load_n(&lockMissPolls,__ATOMIC_RELAXED),
+            __atomic_load_n(&otherPolls,__ATOMIC_RELAXED));
         if(n>0)used+=(size_t)n<cap-used?(size_t)n:cap-used-1;
     }
     for(unsigned i=0;i<sizeof(firstOpens)""")
@@ -136,4 +155,5 @@ extern "C" void myron_display_frame(unsigned kind,uint64_t now,uint64_t age) {
     }
     previous=kind;
 }
-extern "C" void myron_display_fence_poll(unsigned delayUs) {""")
+extern "C" void myron_display_fence_poll(unsigned delayUs,unsigned reason) {
+    __atomic_fetch_add(reason==0?&pendingPolls:reason==1?&lockMissPolls:&otherPolls,1u,__ATOMIC_RELAXED);""")

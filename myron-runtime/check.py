@@ -46,8 +46,9 @@ assert board['adt']['product']['u32']['artwork-scale-factor']==2
 assert board['adt']['product']['u32']['artwork-device-subtype']==1792
 assert board['adt']['product']['string']['compatible-device-fallback']=='iPhone11,8'
 subprocess.run([__import__('sys').executable,str(here.parent/'tests/test_myron_wallpaper_catalog.py')],check=True)
+subprocess.run([__import__('sys').executable,str(here.parent/'tests/test_myron_wallpaper_overlay.py')],check=True)
 subprocess.run([__import__('sys').executable,str(here.parent/'tests/test_myron_poster_attributes.py'),
                 '--device',str(device)],check=True)
-report=dict(host_passed=True,hardware_tested=False,tests=['bounded UFS ranges and failure closure','durable overlay reopen and seed mismatch','16 GiB disjoint migration geometry and seed identity','pre-mount migration: all injected I/O failures, retries and fail-closed selection','actual RamBlock start: immutable seed hash and 1/16 GiB publication','post-mount dyld gate: baseline 16 GiB rejection and 280 corrected startup scenarios','16 GiB store selection, boundary I/O and allocation/metadata failure refusal','power debounce, boot-held suppression and read timeout','3x presentation and N104 default wallpaper catalog'],physical_framebuffer_changed=False)
+report=dict(host_passed=True,hardware_tested=False,tests=['bounded UFS ranges and failure closure','durable overlay reopen and seed mismatch','16 GiB disjoint migration geometry and seed identity','pre-mount migration: all injected I/O failures, retries and fail-closed selection','actual RamBlock start: immutable seed hash and 1/16 GiB publication','post-mount dyld gate: baseline 16 GiB rejection and 280 corrected startup scenarios','16 GiB store selection, boundary I/O and allocation/metadata failure refusal','power debounce, boot-held suppression and read timeout','3x presentation and N104 default wallpaper catalog','7565 two-layer PNG overlay validation and failure recovery'],physical_framebuffer_changed=False)
 if a.output:a.output.write_text(json.dumps(report,indent=2)+'\n')
 print('PASS: Data geometry, actual store callbacks, overlay reopen, PMIC debounce; hardware untested')

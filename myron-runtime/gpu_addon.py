@@ -57,4 +57,8 @@ def source(addon, contract_path):
         'extern int native_ram_block_gpu_addon(const uint8_t **, uint64_t *);')
     replace('if (!native_ram_block_gpu_addon || !native_ram_block_gpu_addon(&addon, &bytes)) {',
         'if (!native_ram_block_gpu_addon(&addon, &bytes)) {')
+    plan=Path(contract_path).with_name('myron-wallpaper.json')
+    if plan.is_file():
+        from wallpaper_overlay import integrate
+        text=integrate(text,plan)
     return text

@@ -1027,9 +1027,9 @@ extern "C" size_t myron_gpu_snapshot(char *out, size_t cap) {
             const auto &c=live.owners[i];if(!c.name[0])continue;
             const auto &v=live.views[i];
             n=snprintf(out+used,cap-used,"gpu_owner name=%.20s opens=%u refused=%u closes=%u slot=%u peakMiB=%u status=%08x"
-                " cpu=%u views=%u reuse=%u vfail=%u vlast=%08x bytes=%u spans=%u vms=%u\n",
+                " qi=%u/%u cpu=%u views=%u reuse=%u vfail=%u vlast=%08x bytes=%u spans=%u vms=%u\n",
                 c.name,c.opens,c.refused,c.closes,c.slot,c.peak_mib,c.last_refusal,
-                v.cpu,v.created,v.reused,v.failed,v.last,v.bytes,v.spans,v.ms);
+                unsigned(v.query),unsigned(v.info),v.cpu,v.created,v.reused,v.failed,v.last,v.bytes,v.spans,v.ms);
             if(n>0)used+=(size_t)n<cap-used?(size_t)n:cap-used-1;
         }
         for(unsigned i=0;live.available && i<4 && used<cap-1;++i) {

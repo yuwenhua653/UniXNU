@@ -61,6 +61,7 @@ int main(){
  assert(strstr(text,"gpu_live valid=1 opens=2 calls=30")&&strstr(text,"submitted=19 retired=18"));
  assert(strstr(text,"gpu_method id=19")&&strstr(text,"gpu_client slot=4")&&strstr(text,"max_us=18446744073709551615"));
  assert(strstr(text,"gpu_overflow")&&strstr(text,"gpu_owner")&&strstr(text,"gpu_failure"));
+ assert(strstr(text,"qi=255/255 cpu="));
  assert(strstr(text,"views=4294967295")&&strstr(text,"vlast=ffffffff")&&strstr(text,"vms=4294967295\n"));
  assert(strstr(text," ms=4294967295\n"));
  assert(strstr(text,"early=4294967295 early_done=4294967295"));

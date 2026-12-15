@@ -90,6 +90,10 @@ int main(){
  myron_display_frame(2,240000,0);myron_display_frame(1,242000,0);
  myron_display_frame(3,243000,UINT64_MAX);
  assert(blankReturns==1 && darkReturns==1 && darkFrames==4 && lateCopies==2 && maxAgeUs==UINT32_MAX);
+ myron_display_fence_poll(200,0);myron_display_fence_poll(1000,1);
+ myron_display_fence_poll(500,1);myron_display_fence_poll(200,2);
+ assert(pendingPolls==1 && lockMissPolls==2 && otherPolls==1);
+ assert(shortFencePolls==2 && mediumFencePolls==1 && longFencePolls==1);
  Provider p;
  assert(requestMap(&p)&&p.calls==1&&p.flags[0]==kIOMapWriteCombineCache&&scanoutMapRequest==kIOMapWriteCombineCache);
  p=Provider{};p.wc=false;
@@ -116,6 +120,7 @@ int main(){
  assert(strstr(text,"display_copy map_request=")&&strstr(text,"display_open[7]"));
  assert(strstr(text,"display_frames dark_grid=4 dark_return=1 blank_return=1 age_ge_17ms=2"));
  assert(strstr(text,"dark_ms=1 blank_ms=215 max_age_at_ms=243\n"));
+ assert(strstr(text,"display_poll_reason pending=1 lock_miss=2 unknown=1\n"));
  assert(strstr(text,"display_not_ready sites=1/1/1/1/1/1/1 handoff=0"));
  inIRQ=true;assert(!native_legacy_prepare_scanout()&&handoffObservation==1&&!prepares);
  inIRQ=false;interrupts=false;

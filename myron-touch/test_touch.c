@@ -10,7 +10,7 @@
 struct controller {
     uint8_t id[2], mode, data[MYRON_FRAME_BYTES], report[MYRON_REPORT_BYTES];
     unsigned writes, calls, reports;
-    int bad_crc, bad_status, reject;
+    int bad_crc, bad_status, reject, retry_once;
 };
 static void wait_us(void *p, unsigned n) { (void)p; assert(n > 0); }
 static int transfer(void *p, const uint8_t *tx, uint8_t *rx, size_t n)
@@ -18,6 +18,7 @@ static int transfer(void *p, const uint8_t *tx, uint8_t *rx, size_t n)
     struct controller *c = p;
     unsigned size = tx[2]*256u + tx[3];
     c->calls++;
+    if (c->retry_once) { c->retry_once=0; return -EIO; }
     if (c->bad_status) { rx[3] = 0x80; return 0; }
     if (!tx[1]) {
         assert(tx[0]==0x9e && n==8 && size==1 && tx[7]==0);
@@ -290,9 +291,149 @@ static void test_home_swipe(void)
     assert(t.home.swipes==before+1);
 }
 
+static void test_edge_limits(void)
+{
+    const uint32_t hz = 19200000;
+    const uint64_t epoch = (UINT64_C(1)<<32) * hz;
+    assert(myron_touch_time_us(epoch,0)==0);
+    assert(myron_touch_time_us(epoch+hz/2,hz)==(UINT64_C(1)<<32)*1000000+500000);
+    struct controller c = {0};
+    struct myron_touch t = {.bus={&c,transfer,wait_us}, .ready=1};
+    /* Start and lift on opposite sides of the millisecond wrap. Include
+     * active move samples only: an explicit UP never supplies the distance. */
+    const uint32_t start = UINT32_MAX-45;
+    const struct {
+        unsigned x,y,dx,dy,age,expected;
+    } paths[] = {
+        {600,2600,48,96,350,1}, {600,2600,49,96,350,0},
+        {600,2600,0,96,351,0}, {600,2600,0,95,90,0},
+        {120,2536,0,100,130,1}, {119,2536,0,100,130,0},
+        {600,2535,0,100,130,0}, {1080,2600,0,200,170,0},
+        {600,2600,120,144,1200,1}, {600,2600,120,144,1201,0},
+        {600,2600,240,360,540,1}, {600,2600,241,400,540,0},
+        {600,2600,160,239,280,0}, {600,2600,160,240,280,1},
+        {600,2600,0,0,60,0}, {600,2600,220,4,60,0}
+    };
+    for (size_t i=0; i<sizeof paths/sizeof paths[0]; ++i) {
+        unsigned before=t.home.swipes, reports=c.reports;
+        one_point(&c,0,paths[i].x,paths[i].y);
+        assert(!myron_touch_read_contacts(&t,submit,&c,start));
+        one_point(&c,2,paths[i].x+paths[i].dx,paths[i].y-paths[i].dy);
+        assert(!myron_touch_read_contacts(&t,submit,&c,start+40));
+        assert(t.home.swipes==before);
+        uint8_t active[MYRON_REPORT_BYTES];
+        memcpy(active,c.report,sizeof active);
+        one_point(&c,1,0,0);
+        assert(!myron_touch_read_contacts(&t,submit,&c,start+paths[i].age));
+        assert(t.home.swipes==before+paths[i].expected);
+        assert(c.reports==reports+3 && c.report[1]==6 && active[1]==7);
+        assert(!memcmp(c.report+2,active+2,sizeof active-2));
+        assert(!t.home.contact && !t.active);
+    }
+    unsigned before=t.home.swipes;
+    /* Reject a return toward the bottom, a sideways detour that straightens
+     * only on lift, and an ID change. Keep the HID path active in each. */
+    for (unsigned mode=0;mode<3;++mode) {
+        one_point(&c,0,600,2590);
+        assert(!myron_touch_read_contacts(&t,submit,&c,start));
+        one_point(&c,2,mode==1?400:600,mode==1?2530:2200);
+        assert(!myron_touch_read_contacts(&t,submit,&c,start+40));
+        one_point(&c,2,600,mode==0?2480:2210);
+        assert(!myron_touch_read_contacts(&t,submit,&c,start+80));
+        point(c.data+4,1,mode==2?4:3,0,0);
+        assert(!myron_touch_read_contacts(&t,submit,&c,start+100));
+        assert(t.home.swipes==before && !t.active);
+    }
+    const struct myron_home_counts *s=&t.home.counts;
+    assert(s->taps==1 && s->short_lifts==4 && s->sideways==4 && s->expired==1 && s->cancelled==1);
+    assert(s->quick==2 && s->angled==2 && t.home.swipes==5);
+    assert(t.home.starts==t.home.swipes+s->taps+s->short_lifts+s->sideways+s->expired+s->cancelled);
+    puts("PASS: 19 edge paths, flick and diagonal limits, clock rollover, lift payload and rejection counts");
+}
+
+static void test_missing_down(void)
+{
+    struct controller c = {0};
+    struct myron_touch t = {.bus={&c,transfer,wait_us}, .ready=1, .chip_id=0x3683};
+    const uint32_t start=25; /* prior clean UP crosses the clock wrap */
+    const struct {
+        unsigned flag,x,y,dx,dy,age,pause,armed,home;
+    } cases[] = {
+        {2,400,2480,64,200,450,40,1,1}, {2,799,2535,0,250,200,100,1,1},
+        {0,600,2520,0,420,130,90,0,0}, {2,600,2479,0,420,130,90,0,0},
+        {2,399,2500,0,420,130,90,0,0}, {2,800,2500,0,420,130,90,0,0},
+        {2,600,2500,65,300,130,90,1,0}, {2,600,2500,0,199,130,90,1,0},
+        {2,600,2500,0,300,451,90,1,0}, {2,600,2500,0,300,240,39,0,0}
+    };
+    for (size_t i=0;i<sizeof cases/sizeof cases[0];++i) {
+        unsigned before=t.home.swipes,late=t.home.counts.late;
+        uint32_t up=start-cases[i].pause;
+        one_point(&c,0,600,1000); assert(!myron_touch_read_contacts(&t,submit,&c,up-60));
+        one_point(&c,2,600,1020); assert(!myron_touch_read_contacts(&t,submit,&c,up-30));
+        one_point(&c,1,0,0); assert(!myron_touch_read_contacts(&t,submit,&c,up));
+        c.data[1]=0x20; assert(!myron_touch_read_contacts(&t,submit,&c,start-1));
+        one_point(&c,cases[i].flag,cases[i].x,cases[i].y);
+        assert(!myron_touch_read_contacts(&t,submit,&c,start));
+        assert(t.home.counts.late==late+cases[i].armed);
+        one_point(&c,2,cases[i].x+cases[i].dx,cases[i].y-cases[i].dy);
+        assert(!myron_touch_read_contacts(&t,submit,&c,start+50) && t.home.swipes==before);
+        one_point(&c,1,0,0); assert(!myron_touch_read_contacts(&t,submit,&c,start+cases[i].age));
+        assert(t.home.swipes==before+cases[i].home && !t.active);
+    }
+    assert(!t.home.starts && t.home.counts.outer==7 && t.home.counts.late==5 && t.home.counts.recovered==2);
+    /* No fallback across a dirty boundary or after losing continuity. */
+    for (unsigned mode=0;mode<16;++mode) {
+        struct myron_touch s={.bus={&c,transfer,wait_us}, .ready=1, .chip_id=0x3683};
+        if (mode) {
+            one_point(&c,0,600,1200); assert(!myron_touch_read_contacts(&s,submit,&c,1));
+            if (mode==1) {
+                c.data[1]=0x22;point(c.data+12,0,4,500,1800);
+                assert(!myron_touch_read_contacts(&s,submit,&c,15));
+                one_point(&c,2,600,1000);assert(!myron_touch_read_contacts(&s,submit,&c,20));
+            }
+            if (mode==2) {
+                c.bad_crc=1; assert(myron_touch_read_contacts(&s,submit,&c,20)==-EBADMSG); c.bad_crc=0;
+            }
+            one_point(&c,1,0,0); assert(!myron_touch_read_contacts(&s,submit,&c,40));
+        }
+        if (mode==3) {
+            c.bad_crc=1;assert(myron_touch_read_contacts(&s,submit,&c,50)==-EBADMSG);c.bad_crc=0;
+        }
+        if (mode==4) {
+            one_point(&c,0,600,2510);c.reject=1;
+            assert(myron_touch_read_contacts(&s,submit,&c,50)==-EIO);c.reject=0;
+        }
+        if (mode==5) assert(!myron_touch_release(&s,submit,&c));
+        if (mode==6) s.chip_id=0x5672;
+        if (mode==7) {
+            one_point(&c,2,600,2120);assert(!myron_touch_read_contacts(&s,submit,&c,90));
+        }
+        if (mode==8) c.retry_once=1;
+        one_point(&c,2,600,2520);assert(!myron_touch_read_contacts(&s,submit,&c,100));
+        assert(s.home.counts.late==(unsigned)(mode>=9));
+        one_point(&c,2,600,2210);assert(!myron_touch_read_contacts(&s,submit,&c,125));
+        switch (mode) {
+        case 9: one_point(&c,2,600,2235);break; /* 25 px pull-back */
+        case 10: one_point(&c,0,600,2210);break; /* unexpected second DOWN */
+        case 11: c.data[1]=0x22;point(c.data+12,0,4,600,1800);break;
+        case 12: point(c.data+4,2,5,600,2110);break;
+        case 13: c.retry_once=1;break;
+        case 14: c.data[1]=0;c.data[4]=0xff;break; /* v1 empty release */
+        case 15: one_point(&c,2,600,2234);break; /* exact limit */
+        default: c.data[1]=0x20;break;
+        }
+        assert(!myron_touch_read_contacts(&s,submit,&c,150) && !s.home.swipes);
+        one_point(&c,1,0,0);assert(!myron_touch_read_contacts(&s,submit,&c,200));
+        assert(s.home.swipes==(unsigned)(mode==15) && !s.home.contact);
+    }
+    puts("PASS: missed DOWN, ten edge boundaries and sixteen clean/dirty stream cases");
+}
+
 int main(void)
 {
     test_home_swipe();
+    test_edge_limits();
+    test_missing_down();
     test_io_supply();
     descriptor();
     struct wires wires={.cs=2};

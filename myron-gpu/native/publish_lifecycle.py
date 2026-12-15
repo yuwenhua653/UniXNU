@@ -149,7 +149,7 @@ def patch_views(text, replace):
     # the first two. A cache hit can be a lookup for an unmap, not a new map.
     text = replace(text, 'struct NativeAdrenoClientRecord native_adreno_client_log[8];',
                    '''struct NativeAdrenoClientRecord native_adreno_client_log[8];
-struct MyronViewStats {uint32_t cpu,created,reused,failed,last,bytes,spans,ms;};
+struct MyronViewStats {uint32_t cpu,created,reused,failed,last,bytes,spans,ms;uint8_t query,info;};
 static MyronViewStats myron_gpu_view_log[8];
 static uint32_t myron_gpu_failure_ms[4],myron_gpu_short_polls[2];''')
     text = replace(text, '    char name_[20]{};', '''    char name_[20]{};
@@ -160,8 +160,14 @@ static uint32_t myron_gpu_failure_ms[4],myron_gpu_short_polls[2];''')
                 if(!kernel)view_stats_=&myron_gpu_view_log[record-native_adreno_client_log];
             }''')
     text = replace(text, '        if(method==NativeAdrenoMethodBoMap && !status',
-                   '''        if(method==NativeAdrenoMethodBoCpuMap && !status && connection->view_stats_)
-            ++connection->view_stats_->cpu;
+                   '''        // Count successful replies under g.lock, by process. An open
+        // alone does not imply the physical device could be enumerated.
+        if(!status && connection->view_stats_) {
+            auto &v=*connection->view_stats_;
+            if(method==NativeAdrenoMethodQuery && v.query<255)++v.query;
+            if(method==NativeAdrenoMethodGetDeviceInfo && v.info<255)++v.info;
+            if(method==NativeAdrenoMethodBoCpuMap)++v.cpu;
+        }
         if(method==NativeAdrenoMethodBoMap && !status''')
     text = replace(text, '''    lockCore();
     if(!live_ || view_error_) {''', '''    lockCore();

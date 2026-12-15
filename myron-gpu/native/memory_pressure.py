@@ -33,6 +33,11 @@ def patch(text, replace):
     text = replace(text, '        descriptor_->release();descriptor_=nullptr;\n        native_adreno_trace_stage=34;', '''        descriptor_->release();descriptor_=nullptr;
         myron_gpu_overflow_stats[0]=myron_gpu_overflow_stats[0]-(uint32_t)overflow_bytes_;overflow_bytes_=0;
         native_adreno_trace_stage=34;''')
+    # Preserve NativeAdrenoCpu's contiguous path. Scatter-gather imports
+    # share its 64-page preemption bound across short physical segments.
+    entry = 'IOReturn NativeAdrenoMemory::maintainImported(size_t offset,size_t bytes,NativeAdrenoCacheOperation op)\n{'
+    text = replace(text, entry, '#include "MyronGpuCache.h"\n' + entry +
+                   '\n    if(span_count_>1)return myronCacheSpans(spans_,span_count_,offset,bytes,op);')
     return text
 
 def patch_client(source, header, replace):

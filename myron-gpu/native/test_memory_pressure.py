@@ -36,13 +36,100 @@ with tempfile.TemporaryDirectory() as temp:
     assert memory.count('__asm__ volatile("dsb sy":::"memory")')==1
     (driver/'NativeAdrenoMemory.cpp').write_text(memory.replace('__asm__ volatile("dsb sy":::"memory")','((void)0)'))
     baseline=(fixture/'test_memory.cpp').read_text().replace('int main()','int baseline_main()')
+    # Use the real span walker and replace only the architecture operations.
+    # The host records each issued line, including the operation and ordering.
+    cache=(here/'MyronGpuCache.h').read_text()
+    for instruction,call in [
+        ('"mrs %0, ctr_el0":"=r"(ctr)', 'ctr=mockCtr'),
+        ('"dsb sy":::"memory"', 'mockBarrier()'),
+        ('"dc cvac, %0"::"r"(address):"memory"', 'mockLine(address,NativeAdrenoClean)'),
+        ('"dc civac, %0"::"r"(address):"memory"', 'mockLine(address,NativeAdrenoCleanInvalidate)'),
+        ('"dc ivac, %0"::"r"(address):"memory"', 'mockLine(address,NativeAdrenoInvalidate)')]:
+        cache=cache.replace('__asm__ volatile('+instruction+')',call)
+    assert '__asm__' not in cache
+    (driver/'MyronGpuCache.h').write_text(cache)
+    (root/'include/kern/clock.h').write_text('#pragma once\n')
+    (root/'include/kern/cpu_data.h').write_text(r'''
+#pragma once
+#include <cassert>
+using vm_offset_t=uintptr_t;
+inline unsigned pinned=0,barriers=0,batches=0,batchPages=0;
+inline uint64_t mockCtr=4u<<16,failPage=0;
+inline std::vector<uintptr_t> addresses;
+inline std::vector<unsigned> operations;
+inline uint64_t mach_absolute_time(){static uint64_t ticks;return ++ticks;}
+inline void disable_preemption(){assert(!pinned);pinned=1;batchPages=0;++batches;}
+inline void enable_preemption(){assert(pinned && !(barriers&1));pinned=0;}
+inline void mockBarrier(){assert(pinned);++barriers;}
+inline void mockLine(uintptr_t address,unsigned op){
+ assert(pinned && (barriers&1));addresses.push_back(address);operations.push_back(op);
+}
+''')
+    test_cache=r'''
+#include "MyronGpuCache.h"
+extern "C" {
+ uint64_t gPhysBase=0x30000000u,gPhysSize=0x10000000u;
+ volatile uint64_t native_adreno_cache_stats[5]={};
+ vm_offset_t phystokv(uint64_t page){
+  CHECK(pinned && (barriers&1) && ++batchPages<=64);
+  CHECK(page>=gPhysBase && page-gPhysBase<gPhysSize);
+  return page==failPage?0:page+0x10000000u;
+ }
+}
+static void check_cache(){
+ const size_t page=4096;
+ reset();NativeAdrenoMemory imported;
+ CHECK(imported.importTask(&imported,0x100000,132*page,40,132*page)==0);
+ CHECK(imported.spanCount()==132);
+ CHECK(imported.publishForDevice(page,130*page,false)==0);
+ CHECK(!pinned && batches==3 && barriers==6 && addresses.size()==130*64);
+ CHECK(!fixture.physical_calls && native_adreno_cache_stats[1]==130*page);
+ for(size_t j=0;j<addresses.size();++j){
+  CHECK(addresses[j]==0x40000000u+2*page*(1+j/64)+(j%64)*64);
+  CHECK(operations[j]==NativeAdrenoClean);
+ }
+ CHECK(imported.acquireDeviceWrites(page,64*page)==0);
+ CHECK(!pinned && batches==4 && barriers==8 && addresses.size()==194*64);
+ for(size_t j=130*64;j<addresses.size();++j)CHECK(operations[j]==NativeAdrenoCleanInvalidate);
+ CHECK(imported.release()==0);
+ NativeAdrenoPhysicalSpan spans[]={{0,gPhysBase,3*page},{3*page,gPhysBase+9*page,page},
+                                   {4*page,gPhysBase-2*page,page},{5*page,gPhysBase+16*page,2*page}};
+ addresses.clear();operations.clear();mockCtr=5u<<16;
+ CHECK(myronCacheSpans(spans,4,2*page,4*page,NativeAdrenoInvalidate)==0);
+ CHECK(addresses.size()==3*32 && operations.back()==NativeAdrenoInvalidate);
+ CHECK(addresses[0]==0x40000000u+2*page && addresses[32]==0x40000000u+9*page &&
+       addresses[64]==0x40000000u+16*page);
+ CHECK(!pinned && batches==5 && barriers==10);
+ // An unresolved second page must still close the batch and release the CPU.
+ failPage=gPhysBase+9*page;
+ CHECK(myronCacheSpans(spans,4,2*page,4*page,NativeAdrenoClean)==kIOReturnUnsupported);
+ CHECK(!pinned && batches==6 && barriers==12 && addresses.size()==4*32);
+ CHECK(native_adreno_cache_stats[3]==3);
+ mockCtr=11u<<16;
+ CHECK(myronCacheSpans(spans,4,0,page,NativeAdrenoClean)==kIOReturnUnsupported);
+ CHECK(!pinned && batches==7 && barriers==12);
+ mockCtr=4u<<16;
+ CHECK(myronCacheSpans(spans,4,0,8*page,NativeAdrenoClean)==kIOReturnBadArgument);
+ CHECK(myronCacheSpans(spans,4,2,page,NativeAdrenoClean)==kIOReturnBadArgument);
+ CHECK(myronCacheSpans(spans,4,SIZE_MAX-page+1,page,NativeAdrenoClean)==kIOReturnBadArgument);
+ for(auto bad:{2u,4u}) {
+  spans[1].offset=bad*page;
+  CHECK(myronCacheSpans(spans,4,0,4*page,NativeAdrenoClean)==kIOReturnBadArgument);
+ }
+ spans[1]={3*page,UINT64_MAX-page+1,page};
+ CHECK(myronCacheSpans(spans,4,0,4*page,NativeAdrenoClean)==kIOReturnBadArgument);
+ CHECK(!pinned && batches==7 && barriers==12);
+ puts("PASS fragmented imports: exact cache lines and clipping, 130 pages in 3 batches, all barriers, failures and bounds");
+}
+'''
     test=root/'test.cpp'
-    test.write_text(baseline+'''
+    test.write_text(baseline+test_cache+'''
 #include "MyronGpuSharedMemory.h"
 #include <mach/vm_param.h>
 uint64_t max_mem = UINT64_C(2) << 30;
 extern "C" volatile uint32_t myron_gpu_overflow_stats[4];
 int main(){
+ check_cache();
  constexpr size_t half=MYRON_GPU_OVERFLOW_BYTES/2;
  // No reserved pool: exercise the same fallback the exhausted pool takes.
  NativeAdrenoMemory a,b,c;

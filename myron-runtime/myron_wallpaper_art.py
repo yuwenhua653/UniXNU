@@ -6,7 +6,7 @@ asymmetric arcs and off-centre highlight make an upside-down, cropped or
 wrong-appearance layer easy to distinguish on both lock and home screens.
 """
 from functools import lru_cache
-from math import exp, sin
+from math import sin
 import struct
 import zlib
 
@@ -52,24 +52,25 @@ def wallpaper_png(dark=False):
         (1024, (7, 12, 33) if dark else (18, 24, 79))])
     rowlen = width*3
     raw = bytearray()
-    # PNG Sub filtering keeps the pair small even at full panel resolution.
+    # PNG Sub filtering keeps the pair small even at the full catalog resolution.
     columns = [(x + .5)/width for x in range(width)]
     crests = [(.79 - .56*x + .082*sin(5.4*x - 1.0),
                .54 + .38*x - .10*sin(4.9*x + .25)) for x in columns]
     pixels = bytearray(rowlen)
+    # A vertical wash behind two narrow, contour-following rims keeps
+    # the scanlines compressible without reducing display resolution.
     for y in range(height):
         v = (y + .5)/height
+        sky_color = sky[min(1024, int(v*1450))]
+        sea_index = min(1024, int(14 + max(0., v-.46)*1630))
+        wave_index = min(1024, int(16 + max(0., v-.15)*1220))
         for x, (a, b) in enumerate(crests):
-            u = columns[x]
             if v >= b:
-                t = (v-b) * (1.39 + .65*u)
-                color = sea[min(1024, int(t*1024))]
+                color = sea[min(sea_index, int((v-b)*height)*50)]
             elif v >= a:
-                t = (v-a) * (1.1 + .6*(1-u))
-                color = wave[min(1024, int(t*1024))]
+                color = wave[min(wave_index, int((v-a)*height)*46)]
             else:
-                t = v*1.15 + .22*u + .12*exp(-6*(u-.48)**2-9*(v-.38)**2)
-                color = sky[min(1024, int(t*1024))]
+                color = sky_color
             j = 3*x
             pixels[j], pixels[j+1], pixels[j+2] = color
         raw.append(1)
@@ -77,4 +78,4 @@ def wallpaper_png(dark=False):
         raw.extend((n-p)&255 for n, p in zip(pixels[3:], pixels))
     header = struct.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0)
     return (b'\x89PNG\r\n\x1a\n' + _chunk(b'IHDR', header) +
-            _chunk(b'sRGB', b'\x00') + _chunk(b'IDAT', zlib.compress(raw, 7)) + _chunk(b'IEND', b''))
+            _chunk(b'sRGB', b'\x00') + _chunk(b'IDAT', zlib.compress(raw, 9)) + _chunk(b'IEND', b''))

@@ -20,7 +20,10 @@ SCREEN = '414w-896h@2x~iphone'
 LAYERS = (('backgroundAnimationFileName', 'Background', 2),
           ('floatingAnimationFileNameKey', 'Floating', 11))
 ROOT = 'Library/Wallpaper/Collections'
-BUDGET = 5 * 1024**2
+# A FAT image with spare room can still fail kernel placement. The 24A446
+# linker needs one contiguous 16 KiB-aligned hole in __PRELINK_TEXT.
+# Reserve space for both edit tables, other constants and segment alignment.
+BUDGET = 64 * 1024
 CAML_LIMIT = 512 * 1024
 LIMIT = 128
 # Match individual quoted attribute values and text nodes. XML entities and

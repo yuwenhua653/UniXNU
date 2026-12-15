@@ -54,6 +54,13 @@ class WallpaperOverlay(unittest.TestCase):
     def plan_files(self):
         return wp.plan_overlay(self.root, self.report, self.plan)
 
+    def test_art_budget_before_prelink(self):
+        light, dark, clear = wp.images()
+        self.assertLessEqual(len(light) + len(dark) + len(clear), 64*1024)
+        with patch.object(wp, 'BUDGET', len(light) + len(dark) + len(clear) - 1):
+            with self.assertRaisesRegex(ValueError, 'over budget'):
+                wp.images()
+
     def test_scope_and_no_donor_copy(self):
         inputs = {f:f.read_bytes() for f in self.folder.rglob('*') if f.is_file()}
         summary = self.plan_files()

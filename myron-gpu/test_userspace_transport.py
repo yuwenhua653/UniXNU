@@ -18,7 +18,13 @@ def check(tree, references, cxx):
         out=Path(temp)
         stage(references,out/'kernel')
         source=(out/'kernel/NativeAdreno/NativeAdrenoPublish.cpp').read_text()
-        kernel=source[source.index('void nativeAdrenoMailboxPoller(void *,wait_result_t)\n{'):source.index('/* The client log row')]
+        # The following client-accounting comments change with board patches.
+        # Isolate the poller itself and require its request and reply paths.
+        signature='void nativeAdrenoMailboxPoller(void *,wait_result_t)\n{'
+        assert source.count(signature)==1
+        start=source.index(signature)
+        kernel=source[start:source.index('\n}',start)+2]
+        assert 'owner->run(' in kernel and '__atomic_store_n(gMailboxWords+2,request,' in kernel
         kernel=kernel.replace('__asm__ volatile("dmb sy" ::: "memory");','__atomic_thread_fence(__ATOMIC_SEQ_CST);')
         source=(tree/'drivers/AdrenoMetal/NativeAdrenoUserTest.h').read_text()
         client=source[source.index('using IOServiceOpenFn'):source.index('\nvoid report(')]

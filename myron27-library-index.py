@@ -503,6 +503,16 @@ def write_posterboard_queries(cache, path, *, store_only=False):
  Path(path).with_name('posterboard-context.json').write_text(encoded)
 
 
+def check_wallpaper_overlay(os_root, details, work):
+ """Run the package planner against the mounted OS. Keep offsets and paths private."""
+ from wallpaper_overlay import plan_overlay, inputs
+ plan = work/'myron-wallpaper.json'
+ plan_overlay(os_root, details, plan)
+ layers, pngs, _ = inputs(plan)
+ return dict(image_slots=[len({edit[2] for edit in layer['edits']}) for layer in layers],
+             edits=[len(layer['edits']) for layer in layers], png_bytes=sum(map(len,pngs)))
+
+
 def main():
  import plistlib
  p=argparse.ArgumentParser(description=__doc__)
@@ -547,6 +557,7 @@ def main():
    board = tomllib.loads((a.device/'board.toml').read_text())
    fallback = board['adt']['product']['string']['compatible-device-fallback']
    details = verify_default_wallpaper(os_root,fallback,artwork=board['adt']['product']['u32'],decode_images=True)
+   details['overlay'] = check_wallpaper_overlay(os_root, details, work)
    bundle = plistlib.loads((os_root/'Applications/PosterBoard.app/Info.plist').read_bytes())
    details.update(os_build=volume.BUILD, poster_bundle=bundle['CFBundleIdentifier'])
    (out/'myron-wallpaper-assets.json').write_text(json.dumps(details,indent=2)+'\n')

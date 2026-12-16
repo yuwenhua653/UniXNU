@@ -4,7 +4,6 @@ Only path offsets, SHA-256 digests and original generated PNGs enter the
 kernel. The two CAML documents are read from the verified OS on the phone.
 """
 import hashlib
-from html import unescape
 import json
 from pathlib import Path
 import re
@@ -12,6 +11,7 @@ import struct
 import tempfile
 from urllib.parse import unquote
 import xml.etree.ElementTree as ET
+from xml.parsers import expat
 import zlib
 
 from wallpaper_catalog import decoded_png_shape, read_plist
@@ -26,11 +26,8 @@ ROOT = 'Library/Wallpaper/Collections'
 BUDGET = 64 * 1024
 CAML_LIMIT = 512 * 1024
 LIMIT = 128
-# Match individual quoted attribute values and text nodes. XML entities and
-# URL escapes are decoded for matching only. Byte offsets refer to the exact
-# sealed document, including any CRLF line endings.
-TOKEN = re.compile(rb"""(?<=")[^"<>]+(?=")|(?<=')[^'<>]+(?=')|(?<=>)[^<>]+(?=<)""")
-
+# Match the next quoted value *inside an Expat-validated start tag* only.
+ATTRIBUTE = re.compile(rb"""[^"'<>]*(?:"([^"]*)"|'([^']*)')""")
 
 
 def require(ok, reason):
@@ -51,6 +48,49 @@ def check_point(point, name):
         r'/' + ROOT + r'/[a-zA-Z0-9_@.~ -]+\.wallpaperCollection/Wallpapers/'
         r'7565[.a-zA-Z0-9_@~ -]*\.wallpaper/7565\.iOS_17_' +
         name + '-' + SCREEN + r'\.ca', point), 'unexpected mount point')
+
+
+def image_spans(raw):
+    """Return exact byte ranges for HEIC-valued attributes and text.
+
+    Expanding an entity or normalizing CRLF before locating a value would
+    invalidate the offsets used by the on-device in-place editor.
+    """
+    parser = expat.ParserCreate()
+    parser.ordered_attributes = True
+    parser.specified_attributes = True
+    spans, parts = [], []
+
+    def record(start, end, value):
+        token = unquote(value.strip())
+        if token.lower().endswith('.heic'):
+            spans.append((start, end, token))
+
+    def characters(value):
+        parts.append((parser.CurrentByteIndex, value))
+
+    def boundary(*_):
+        if parts:
+            record(parts[0][0], parser.CurrentByteIndex, ''.join(v for _, v in parts))
+            parts.clear()
+
+    def element(tag, attrs):
+        boundary()
+        at = parser.CurrentByteIndex + 1
+        for value in attrs[1::2]:
+            match = ATTRIBUTE.match(raw, at)
+            require(match is not None, 'unsupported CAML attribute encoding')
+            record(*match.span(match.lastindex), value)
+            at = match.end()
+
+    parser.StartElementHandler = element
+    parser.EndElementHandler = boundary
+    parser.CharacterDataHandler = characters
+    parser.CommentHandler = parser.ProcessingInstructionHandler = boundary
+    parser.StartCdataSectionHandler = parser.EndCdataSectionHandler = boundary
+    parser.EntityDeclHandler = lambda *_: require(False, 'unsupported CAML entity declaration')
+    parser.Parse(raw, True)
+    return spans
 
 
 def inspect(root, directory, layer, name, count):
@@ -76,26 +116,31 @@ def inspect(root, directory, layer, name, count):
     dark_index = dark[0] if len(dark)==1 else 1-light[0] if len(light)==1 else 1
     edits = []
     output, cursor = bytearray(), 0
-    for match in TOKEN.finditer(raw):
-        token = unquote(unescape(match[0].decode('utf8')).strip(), errors='replace')
+    for a, b, token in image_spans(raw):
         path = token.lstrip('/')
-        if not path.lower().endswith('.heic'):
-            continue
         require(path in expected, 'unknown HEIC reference')
         i = expected.index(path)
-        a, b = match.span()
         slash = int(token.startswith('/'))
+        require(a >= cursor and b <= len(raw), 'overlapping CAML references')
         require(b-a >= len(filename(i)) + slash, 'insufficient in-place replacement space')
         edits.append([a, b-a, i, slash])
         output.extend(raw[cursor:a])
         output.extend(('/'*slash + filename(i)).encode())
         cursor = b
     output.extend(raw[cursor:])
-    require(len(edits) <= LIMIT and {e[2] for e in edits} == set(range(count)) and
-            b'.heic' not in output.lower(), 'unhandled CAML reference')
-    found = [value.lstrip('/') for node in ET.fromstring(output).iter()
-             for value in (*node.attrib.values(), node.text or '') if value.lstrip('/').startswith('myron-')]
-    require(sorted(found) == sorted(filename(i) for _, _, i, _ in edits), 'rewritten CAML reference mismatch')
+    require(len(edits) <= LIMIT, f'{name} edit limit exceeded ({len(edits)}/{LIMIT})')
+    require({e[2] for e in edits} == set(range(count)), f'{name} incomplete image coverage')
+    # Reparse independently. An identifier or a comment containing ".HEIC"
+    # is not a file reference. Check complete values and URL prefixes instead.
+    found = []
+    for node in ET.fromstring(output).iter():
+        for value in (*node.attrib.values(), node.text or '', node.tail or ''):
+            token = unquote(value.strip())
+            require(not re.search(r'\.heic(?:[?#]|$)', token, re.I), f'{name} unresolved HEIC reference')
+            if token.lstrip('/').startswith('myron-'):
+                found.append(token)
+    wanted = ['/'*slash + filename(i) for _, _, i, slash in edits]
+    require(sorted(found) == sorted(wanted), f'{name} rewritten CAML reference mismatch')
     return dict(point=point, length=len(raw), before=sha(raw), after=sha(output),
                 edits=edits, dark=dark_index if count == 2 else 0)
 

@@ -1,4 +1,6 @@
 """Host checks for myron's 7565 mount and its private Data write boundaries."""
+import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -99,6 +101,65 @@ class WallpaperOverlay(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'unknown HEIC'):
             self.plan_files()
         self.assertFalse(self.plan.exists())
+
+    def test_structural_rewrite_preserves_metadata_and_byte_offsets(self):
+        # Each marker is a synthetic input. The expected result is independent
+        # of the XML scanner, including line endings, quotes and CDATA markers.
+        template = (
+            '<?xml version="1.0" encoding="UTF-8"?>\r\n'
+            '<caml name="雪.HEIC-preview" empty="">\r\n'
+            '<!-- src="assets/ignore.HEIC" --><?note file="unused.heic"?>'
+            '<a key="x > y" src=\'@0@\'/><b><![CDATA[@1@]]></b>'
+            '<c src="" name=\'x"y\' url="@2@"/><d>@3@</d></caml>'
+        ).encode()
+        raw = expected = template
+        values = (b'assets/Background%20Light.HEIC', b'/assets/Background Dark.HEIC',
+                  b'assets%2FBackground&#x20;Light%2eHEIC', b'assets/Background&#32;Dark.HEIC')
+        replacements = (b'myron-01.png', b'/myron-00.png', b'myron-01.png', b'myron-00.png')
+        for j, (old, new) in enumerate(zip(values, replacements)):
+            marker = f'@{j}@'.encode()
+            raw = raw.replace(marker, old)
+            expected = expected.replace(marker, new)
+        self.docs[0].write_bytes(raw)
+        self.plan_files()
+        layer = json.loads(self.plan.read_bytes())[0]
+        self.assertEqual(layer['before'], hashlib.sha256(raw).hexdigest())
+        self.assertEqual(layer['after'], hashlib.sha256(expected).hexdigest())
+        result = bytearray(raw)
+        for start, size, image, slash in reversed(layer['edits']):
+            result[start:start+size] = ('/'*slash + wp.filename(image)).encode()
+        self.assertEqual(result, expected)
+
+    def test_unknown_cdata_and_split_reference_fail_closed(self):
+        raw = self.docs[0].read_bytes()
+        for ref in (b'<![CDATA[assets/unknown.HEIC]]>', b'assets/unknown.HE<!--gap-->IC',
+                    b'assets/unknown%2Eheic?scale=2', b'assets/unknown.HEIC#frame'):
+            with self.subTest(ref=ref):
+                self.docs[0].write_bytes(raw.replace(b'</caml>', b'<a>'+ref+b'</a></caml>'))
+                with self.assertRaisesRegex(ValueError, 'HEIC reference'):
+                    self.plan_files()
+                self.assertFalse(self.plan.exists())
+
+    def test_private_preflight_exports_only_totals(self):
+        path = Path(__file__).resolve().parents[1]/'myron27-library-index.py'
+        spec = importlib.util.spec_from_file_location('index', path)
+        index = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(index)
+        result = index.check_wallpaper_overlay(self.root, self.report, self.root)
+        self.assertEqual(result, dict(image_slots=[2,11], edits=[3,12],
+                                     png_bytes=sum(map(len, wp.images()))))
+        self.assertTrue(self.plan.is_file())
+
+    def test_edit_capacity_and_coverage_are_separate_errors(self):
+        raw = self.docs[0].read_bytes()
+        extra = b'<i src="assets/Background%20Light.HEIC"/>'
+        for doc, err in ((raw.replace(b'</caml>', extra*wp.LIMIT + b'</caml>'), 'edit limit'),
+                         (raw.replace(b'Dark.HEIC', b'Light.HEIC'), 'incomplete image coverage')):
+            with self.subTest(err=err):
+                self.docs[0].write_bytes(doc)
+                with self.assertRaisesRegex(ValueError, err):
+                    self.plan_files()
+                self.assertFalse(self.plan.exists())
 
     def test_reject_bad_offsets_before_render(self):
         self.plan_files()

@@ -29,6 +29,7 @@ static uint64_t max_mem = UINT64_C(4) << 30;
 extern "C" void myron_gpu_runtime(MyronGpuRuntime *p){
  *p={};p->available=1;p->opens=2;p->calls=30;p->selector=4;p->mailbox=15;p->submitted=19;p->retired=18;
  for(auto &v:p->pool)v=UINT32_MAX;
+ p->pool[0]=320;
  for(auto &c:p->clients)for(auto &v:c)v=UINT32_MAX;
  for(auto &m:p->methods)for(auto &v:m)v=UINT32_MAX;
  for(auto &v:p->waits)v=UINT64_MAX;
@@ -67,7 +68,8 @@ int main(){
  assert(strstr(text,"views=4294967295")&&strstr(text,"vlast=ffffffff")&&strstr(text,"vms=4294967295\n"));
  assert(strstr(text," ms=4294967295\n"));
  assert(strstr(text,"early=4294967295 early_done=4294967295"));
- assert(strstr(text,"limit=268435456"));
+ assert(strstr(text,"limit=201326592"));
+ assert(strstr(text,"gpu_client slot=5 4294967295/") && strstr(text,"gpu_client slot=6 4294967295/"));
  assert(strstr(text,"ctx=e00002d8")&&strstr(text,"wait=-1")&&strstr(text,"zap_auth=-22"));
  myron_gpu_complete=0;myron_gpu_snapshot(text,sizeof text);assert(!strstr(text,"gpu_cp"));
  puts("PASS actual GPU snapshot: all capacities 0..6144, complete-only details and live counters");

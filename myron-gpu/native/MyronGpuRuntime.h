@@ -4,7 +4,7 @@
 struct MyronGpuRuntime {
     uint32_t available, opens, calls, selector, status, mailbox, inflight;
     uint32_t submitted, retired, poisoned;
-    uint32_t pool[8], clients[5][6], methods[20][4];
+    uint32_t pool[8], clients[7][6], methods[20][4];
     uint64_t waits[4];
     uint32_t overflow[4];
     struct Client {char name[20]; uint32_t opens,refused,closes,slot,peak_mib,last_refusal;} owners[8];

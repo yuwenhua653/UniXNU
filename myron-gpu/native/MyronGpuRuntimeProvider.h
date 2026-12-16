@@ -3,7 +3,7 @@
 #include "MyronGpuRuntime.h"
 extern "C" {
 extern volatile uint32_t native_adreno_pool_stats[8];
-extern volatile uint32_t native_adreno_client_stats[5][6];
+extern volatile uint32_t native_adreno_client_stats[NativeAdrenoMaxClients+1][6];
 extern volatile uint32_t native_adreno_method_stats[20][4];
 extern volatile uint64_t native_adreno_wait_outer[4];
 extern volatile uint32_t myron_gpu_overflow_stats[4];
@@ -22,7 +22,8 @@ extern "C" void myron_gpu_runtime(MyronGpuRuntime *out)
     out->mailbox=__atomic_load_n(&native_adreno_metal_diag.mb_calls,__ATOMIC_RELAXED);
     out->inflight=__atomic_load_n(&native_adreno_metal_diag.inflight,__ATOMIC_RELAXED);
     for(unsigned i=0;i<8;++i)out->pool[i]=__atomic_load_n(&native_adreno_pool_stats[i],__ATOMIC_RELAXED);
-    for(unsigned i=0;i<5;++i)for(unsigned j=0;j<6;++j)
+    static_assert(sizeof(out->clients)==sizeof(native_adreno_client_stats),"per-slot diagnostics");
+    for(unsigned i=0;i<NativeAdrenoMaxClients+1;++i)for(unsigned j=0;j<6;++j)
         out->clients[i][j]=__atomic_load_n(&native_adreno_client_stats[i][j],__ATOMIC_RELAXED);
     for(unsigned i=0;i<20;++i)for(unsigned j=0;j<4;++j)
         out->methods[i][j]=__atomic_load_n(&native_adreno_method_stats[i][j],__ATOMIC_RELAXED);

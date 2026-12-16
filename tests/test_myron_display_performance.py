@@ -92,6 +92,8 @@ int main(){
  assert(blankReturns==1 && darkReturns==1 && darkFrames==4 && lateCopies==2 && maxAgeUs==UINT32_MAX);
  myron_display_fence_poll(200,0);myron_display_fence_poll(1000,1);
  myron_display_fence_poll(500,1);myron_display_fence_poll(200,2);
+ myron_display_fence_poll(0,3);
+ assert(provenReady==1);
  assert(pendingPolls==1 && lockMissPolls==2 && otherPolls==1);
  assert(shortFencePolls==2 && mediumFencePolls==1 && longFencePolls==1);
  Provider p;
@@ -120,7 +122,7 @@ int main(){
  assert(strstr(text,"display_copy map_request=")&&strstr(text,"display_open[7]"));
  assert(strstr(text,"display_frames dark_grid=4 dark_return=1 blank_return=1 age_ge_17ms=2"));
  assert(strstr(text,"dark_ms=1 blank_ms=215 max_age_at_ms=243\n"));
- assert(strstr(text,"display_poll_reason pending=1 lock_miss=2 unknown=1\n"));
+ assert(strstr(text,"display_poll_reason pending=1 lock_miss=2 unknown=1 bo_ready=1\n"));
  assert(strstr(text,"display_lag first_lit_ms=0 n60=5 slow50_60=1 n_after=0 slow50_after=0 dark_us=100000 blank_us=2000\n"));
  myron_display_frame(3,60000099,49999);myron_display_frame(3,60000100,50000);
  assert(presentN[0]==6 && slow50[0]==1 && presentN[1]==1 && slow50[1]==1);

@@ -229,6 +229,15 @@ prelink=u/'kits/XnuPrelink'""")
             "                            evidence['network_stack'] = verify_stack(retained_output, "
             "upstream/'kits/XnuPrelink', summary['network_stack'])\n"
             "                        from storage_boot_hook import verify_chain")
+    # Observe actual publications without linking a duplicate networking family.
+    shutil.copyfile(here/'MyronWlan.h',u/'MyronWlan.h')
+    replace(u/'MyronUfsProbe.cpp','#include "MyronBootLog.h"',
+            '#if MYRON_ROOT_POLICY\n#include <IOKit/IODeviceTreeSupport.h>\n'
+            '#include "MyronWlan.h"\n#endif\n#include "MyronBootLog.h"')
+    replace(u/'MyronBootLog.h','  const size_t processRemaining=',
+            '  const size_t wlanRemaining=MyLogSlotBlocks*MyLogBlock-(size_t)prefix;\n'
+            '  prefix+=(int)MyronWlan::snapshot((char *)slot+prefix,wlanRemaining<192?wlanRemaining:192,h.uptime_s);\n'
+            '  const size_t processRemaining=')
     from poster_attributes import apply as apply_poster_attributes
     apply_poster_attributes(d, replace)
     subprocess.run(['patch','-s','-F','0','-p1','-i',str(here/'myron-desktop-latency.patch')],

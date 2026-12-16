@@ -78,7 +78,8 @@ def compile_touch(tree, here, out, builder, target, env, record, donor, native, 
     objects = []
     recipe = tree/'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/osfmk/DEVELOPMENT/startup.o.json'
     c_record = json.loads(recipe.read_text().strip().rstrip(','))
-    for name, recipe in [(geni/'GeniSpi.c', c_record), ('MyronFT3683.c', c_record), ('MyronTouchStart.cpp', record), ('MyronDigitizer.cpp', record)]:
+    for name, recipe in [(geni/'GeniSpi.c', c_record), ('MyronFT3683.c', c_record), ('MyronTouchStart.cpp', record),
+                         ('MyronBattery.cpp', record), ('MyronDigitizer.cpp', record)]:
         obj = out/(Path(name).stem+'.o')
         cmd = builder.compile_command(recipe, source/name, obj, flags,
             ['-mgeneral-regs-only','-Wno-missing-field-initializers','-Wno-overloaded-virtual',
@@ -88,6 +89,19 @@ def compile_touch(tree, here, out, builder, target, env, record, donor, native, 
         check_object_imports(macho(obj.read_bytes(),1))
         objects.append(obj)
     obj = objects.pop()
+    # Keep the battery's metaclass constructor separate from digitizer
+    # registration. It is called once by the board's late start worker.
+    battery = objects.pop()
+    power_info = macho(battery.read_bytes(), 1)
+    power_init = initializers(power_info)
+    power_ctor = '__GLOBAL__sub_I_MyronBattery.cpp'
+    check(len([s for s in power_init if s['name'] in ('__mod_init_func','__init_offsets')]) == 1
+          and power_ctor in power_info['defined'], 'Missing battery class initializer')
+    power_late = out/'MyronBattery.late.o'
+    subprocess.run([objcopy,*('--remove-section='+s['segment']+','+s['name'] for s in power_init),
+                    '--globalize-symbol='+power_ctor,battery,power_late],check=True,env=env)
+    check(not initializers(macho(power_late.read_bytes(),1)), 'Unexpected early battery registration')
+    objects.append(power_late)
     info, rows = object_slots(obj.read_bytes(), VTABLE, 207)
     bindings = {name: dict(address=addr,kind='data' if name in
             ('__ZTV11IOHIDDevice','__ZN11IOHIDDevice10gMetaClassE') else 'function')
@@ -134,6 +148,6 @@ def compile_touch(tree, here, out, builder, target, env, record, donor, native, 
     contract = dict(bindings=bindings, methods=rows, vtable_symbol=VTABLE, donor_sha256=fixture['kernelcache_sha256'],
                     data_imports=[n for n,r in bindings.items() if r['kind']=='data' and n in imports],
                     personality_sha256=personality, owners=[FAMILY])
-    keep = ('_geni_spi_transfer', '_geni_spi_read_info', '_myron_touch_start', '_myron_touch_snapshot', '_myron_publish_digitizer', '_myron_publish_power_key', '_myron_touch_read_contacts', VTABLE,'__GLOBAL__sub_I_MyronDigitizer.cpp') + tuple(
+    keep = (power_ctor, '_myron_battery_worker', '_myron_battery_snapshot', '_geni_spi_transfer', '_geni_spi_read_info', '_myron_touch_start', '_myron_touch_snapshot', '_myron_publish_digitizer', '_myron_publish_power_key', '_myron_touch_read_contacts', VTABLE,'__GLOBAL__sub_I_MyronDigitizer.cpp') + tuple(
         n+'.original' if r['kind']=='function' else n for n,r in bindings.items())
     return objects, keep, contract

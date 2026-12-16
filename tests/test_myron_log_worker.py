@@ -20,6 +20,7 @@ extern "C" struct msgbuf *msgbufp;
  text=(ufs/'MyronBootLog.h').read_text()
  old='__asm__ volatile("mrs %0, cntfrq_el0":"=r"(hz));';assert text.count(old)==1
  text=text.replace(old,'hz=1000;');(t/'worker.h').write_text(text)
+ (t/'wlan_peers.h').write_text((Path(__file__).parent/'fixtures/myron_wlan_peers.h').read_text())
  # Link the actual generated app formatter used by the kernel, so a new
  # worker dependency cannot be accidentally omitted from this test again.
  plan=t/'apps.json';plan.write_text(json.dumps(dict(build='24A446',selected=['Calculator.app'],allocation_bytes=6<<20)))
@@ -94,9 +95,11 @@ extern "C" size_t myron_keystore_snapshot(char *p,size_t n){++keystoreSnapshots;
 extern "C" size_t myron_boot_log_snapshot(char *p,size_t n){assert(!locked&&n>12);strcpy(p,"test snapshot");return strlen(p);}
 extern "C" void bsd_log_lock_safe(){assert(!locked);locked=1;}
 extern "C" void bsd_log_unlock(){assert(locked);locked=0;}
+#include "wlan_peers.h"
 #include "worker.h"
 extern "C" {struct msgbuf *msgbufp;}
 int main() {
+ checkWlanRegistry();
  for(size_t cap=0;cap<=384;++cap) {
   char out[386];memset(out,0x55,sizeof out);
   size_t used=myron_staged_apps_snapshot(out,cap);

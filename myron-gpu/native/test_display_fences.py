@@ -16,6 +16,7 @@ def main():
 #include <cstdint>
 #include "MyronGpuFence.h"
 static volatile uint32_t myron_gpu_ready=0;
+static uint32_t myron_completed_during_bo;
 enum {NativeAdrenoRingFenceComplete=0,NativeAdrenoRingFenceTimeout=1,NativeAdrenoRingFencePoisoned=2};
 static bool locked=false,busy=false;static unsigned unlocks=0,observations=0;
 bool IOLockTryLock(void*){if(busy)return false;assert(!locked);locked=true;return true;}
@@ -44,6 +45,13 @@ int main(){
  assert(!submitted && !retired && !unlocks && !observations);
  myron_gpu_ready=1;busy=true;
  assert(!native_adreno_fences_detail(&submitted,&retired,detail) && detail[2]==2 && !unlocks);
+ __atomic_store_n(&myron_completed_during_bo,9u,__ATOMIC_RELEASE);
+ assert(native_adreno_fences_detail(&submitted,&retired,detail));
+ assert(submitted==9 && retired==9 && detail[2]==4 && !observations && !unlocks);
+ myron_gpu_ready=0;assert(!native_adreno_fences(&submitted,&retired));
+ myron_gpu_ready=1;g.lock=nullptr;assert(!native_adreno_fences(&submitted,&retired));g.lock=&ring;
+ __atomic_store_n(&myron_completed_during_bo,0u,__ATOMIC_RELEASE);
+ assert(!native_adreno_fences(&submitted,&retired) && !observations);
  busy=false;
  assert(native_adreno_fences_detail(&submitted,&retired,detail));
  assert(submitted==10 && retired==9 && unlocks==1 && observations==1 && !locked);

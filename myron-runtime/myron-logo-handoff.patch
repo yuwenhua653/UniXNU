@@ -29,22 +29,23 @@
  static unsigned scanout_state;
  static unsigned logo_writer;
 -static unsigned preserve_loader_logo;
-+static unsigned preserve_loader_logo, logo_stage_updates;
++static unsigned preserve_loader_logo, logo_stage_updates, enable_logo_stage;
  volatile uint64_t myron_scanout_prepare_calls, myron_scanout_cancel_calls;
  volatile int myron_scanout_release_status;
  static uint64_t scanout_writer_waits, scanout_release_calls;
-@@ -491,8 +491,8 @@
+@@ -491,8 +491,9 @@
   PE_parse_boot_argn("myron-boot-trace",&trace,sizeof trace);
   display.graphical=(opt==3 && trace!=1);
   // DarwinBoot has already drawn and flushed the logo before entering XNU.
 - // On the dual-core graphical entry leave that surface intact on every
 - // console bind, including binds racing the display driver's first swap.
-+ // Keep its center intact on the graphical dual-core entry. Only the status
-+ // row above the firmware logo is updated before scanout changes ownership.
++ // The graphical entry keeps recording stages in memory. Painting them
++ // on the firmware surface can delay the first validated frame.
++ PE_parse_boot_argn("myron-logo-stage",&enable_logo_stage,sizeof enable_logo_stage);
   unsigned cpus=0;
   preserve_loader_logo=display.graphical &&
       PE_parse_boot_argn("cpus",&cpus,sizeof cpus) && cpus==2;
-@@ -510,14 +510,13 @@
+@@ -510,14 +511,13 @@
   (void)__atomic_compare_exchange_n(&scanout_state,&expected,1,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
   if(expected==2)return 1;
   if(expected==3)return 0;
@@ -63,7 +64,7 @@
    __atomic_store_n(writer,0,__ATOMIC_RELEASE);return 0;
   }
   expected=1;
-@@ -532,7 +531,7 @@
+@@ -532,7 +532,7 @@
   } else {
    ready=(expected==2);
   }
@@ -72,14 +73,14 @@
   __atomic_store_n(writer,0,__ATOMIC_RELEASE);
   return ready;
  }
-@@ -542,6 +541,20 @@
+@@ -542,6 +542,20 @@
   // or late cancellation resume text writes over userspace frames.
   if(__atomic_compare_exchange_n(&scanout_state,&expected,0,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))
    __atomic_fetch_add(&myron_scanout_cancel_calls,1,__ATOMIC_RELAXED);
 +}
 +// Both callers hold busy while updating the display geometry or stage history.
 +static void draw_logo_stage(void) {
-+ if(!preserve_loader_logo || !display.bound || !myron_boot_progress_state.history_count ||
++ if(enable_logo_stage!=1 || !preserve_loader_logo || !display.bound || !myron_boot_progress_state.history_count ||
 +    __atomic_load_n(&scanout_state,__ATOMIC_ACQUIRE))return;
 + if(__atomic_exchange_n(&logo_writer,1,__ATOMIC_ACQUIRE))return;
 + if(!__atomic_load_n(&scanout_state,__ATOMIC_ACQUIRE)) {
@@ -93,7 +94,7 @@
  }
  static void draw_graphical_boot_logo(void) {
   if(preserve_loader_logo)return;
-@@ -564,8 +577,8 @@
+@@ -564,8 +578,8 @@
    display.frame=base;display.width=w;display.height=h;display.stride=stride;display.scale=2;
    memset(display.previous,0,sizeof display.previous);memset(display.colors,0,sizeof display.colors);
    display.bound=1;
@@ -104,7 +105,7 @@
    else { bp_clear(&display); draw(); }
    ++myron_console_bind_count;
   }
-@@ -573,7 +586,9 @@
+@@ -573,7 +587,9 @@
  }
  void boot_progress_stage(const char *text) {
   if(!enabled || __atomic_exchange_n(&busy,1,__ATOMIC_ACQUIRE))return;

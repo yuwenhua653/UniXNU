@@ -130,6 +130,19 @@ uint64_t max_mem = UINT64_C(2) << 30;
 extern "C" volatile uint32_t myron_gpu_overflow_stats[4];
 int main(){
  check_cache();
+ constexpr uint64_t mib=UINT64_C(1)<<20, large=UINT64_C(4)<<30;
+ CHECK(myron_gpu_reservation_mib(large-1,256,false)==256);
+ CHECK(myron_gpu_reservation_mib(large,256,false)==320);
+ CHECK(myron_gpu_reservation_mib(large,256,true)==256);
+ CHECK(myron_gpu_reservation_mib(large,64,true)==64);
+ CHECK(myron_gpu_reservation_mib(large,512,true)==256);
+ CHECK(myron_gpu_remaining_overflow_bytes(large,320*mib)==192*mib);
+ CHECK(myron_gpu_remaining_overflow_bytes(large,256*mib)==256*mib);
+ CHECK(myron_gpu_remaining_overflow_bytes(large,128*mib)==256*mib);
+ CHECK(myron_gpu_remaining_overflow_bytes(large-1,256*mib)==128*mib);
+ CHECK(!myron_gpu_remaining_overflow_bytes(large,UINT64_MAX));
+ for(unsigned pool=16;pool<=320;pool+=16)
+   CHECK(pool*mib+myron_gpu_remaining_overflow_bytes(large,pool*mib)<=512*mib);
  constexpr size_t half=MYRON_GPU_OVERFLOW_BYTES/2;
  // No reserved pool: exercise the same fallback the exhausted pool takes.
  NativeAdrenoMemory a,b,c;
@@ -185,6 +198,11 @@ int main(){
  // Quarantined pages remain charged; never recycle DMA-unsafe memory.
  CHECK(m.release()==kIOReturnBusy && myron_gpu_overflow_stats[0]==16384);
  discardFixtureAfterQuarantine();myron_gpu_overflow_stats[0]=0;
+ reset();
+ fixture.contiguous_limit=256*mib;
+ CHECK(NativeAdrenoMemory::reservePool(40,320*mib)==kIOReturnSuccess);
+ CHECK(NativeAdrenoMemory::poolBytes()==256*mib && fixture.created==1);
+ CHECK(myron_gpu_remaining_overflow_bytes(large,NativeAdrenoMemory::poolBytes())==256*mib);
  puts("PASS shared BO overflow: 2/4 GiB caps, reuse, failures, DMA holds, quarantine");
  return 0;
 }

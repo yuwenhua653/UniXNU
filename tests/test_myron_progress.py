@@ -93,6 +93,10 @@ int PE_parse_boot_argn(const char *key,void *out,int size) {
  assert(size==sizeof(unsigned));
  if(!strcmp(key,"boot-progress")) { *(unsigned *)out=option;return 1; }
  if(!strcmp(key,"cpus")) { *(unsigned *)out=getenv("MYRON_TEST_DUAL_LOGO") ? 2 : 1;return 1; }
+ if(!strcmp(key,"myron-logo-stage")) {
+  if(!getenv("MYRON_TEST_STATUS_ROW"))return 0;
+  *(unsigned *)out=1;return 1;
+ }
  assert(!strcmp(key,"myron-boot-trace"));
  if(!getenv("MYRON_TEST_TRACE"))return 0;
  *(unsigned *)out=1;return 1;
@@ -115,7 +119,20 @@ static int test_dual_graphical_boot(void) {
  display.stride=W*4;display.scale=2;display.bound=1;
  draw_graphical_boot_logo();
  assert(!memcmp(fb,saved,bytes));
- // A single line can identify a kernel stage even if UFS never publishes.
+ // Default graphical mode retains stage history without touching the GOP.
+ if(!getenv("MYRON_TEST_STATUS_ROW")) {
+  for(unsigned i=0;i<1000;++i)boot_progress_stage("kernel work");
+  assert(myron_boot_progress_state.history_count && !logo_stage_updates && !logo_writer);
+  assert(!memcmp(fb,saved,bytes));
+  busy=irq_busy=1;
+  assert(myron_boot_progress_prepare_scanout() && scanout_state==2 && release_calls==1);
+  assert(!scanout_writer_waits && busy && irq_busy);
+  busy=irq_busy=0;
+  boot_progress_stage("compositor");
+  assert(!memcmp(fb,saved,bytes));free(saved);free(fb);
+  puts("PASS passive loader logo and immediate first-frame handoff");return 0;
+ }
+ // The optional status row still waits for its real writer.
  boot_progress_stage("CPU1: scheduler startup completed");
  assert(strstr(display.previous[1],"XNU: CPU1: scheduler startup completed"));
  const size_t row_start=28*W*4, row_bytes=28*W*4;
@@ -592,6 +609,7 @@ int main(void) {
     (root/'test.c').write_text(test)
     subprocess.run([a.cc,'-std=c11','-Wall','-Wextra','-Werror','-DMYRON_EARLY_PROGRESS=1','-fsanitize=address,undefined','-fno-omit-frame-pointer',
                     '-I',str(root),'-I',str(source.parent.resolve()),str(root/'test.c'),'-o',str(root/'test')],check=True)
-    for mode in ({}, {'MYRON_TEST_GRAPHICAL':'1'}, {'MYRON_TEST_TRACE':'1'}, {'MYRON_TEST_DUAL_LOGO':'1'}):
+    for mode in ({}, {'MYRON_TEST_GRAPHICAL':'1'}, {'MYRON_TEST_TRACE':'1'}, {'MYRON_TEST_DUAL_LOGO':'1'},
+                 {'MYRON_TEST_DUAL_LOGO':'1','MYRON_TEST_STATUS_ROW':'1'}):
         subprocess.run([str(root/'test')],check=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0',**mode),timeout=20)
 print('PASS capture and snapshots independent of framebuffer lock, nonblocking text contention and line reset, one console draw per second; earliest shutdown console reasons, wrapping/truncation/non-reboot control and freeze; first reboot source/options/history/user trace, shutdown phases and timeout retention; formatted panic arguments/truncation/nesting, object-failure snapshots, typed buffer ownership/history, bounded ring wrap, contended writer, first-panic retention, lock-independent IRQ rows, early/recursive panic, scanout ownership, persistent mount phases, dropped-event accounting, IRQ refresh, continuous execution past deadlines, bounded rendering, invalid mapping rejection and scanout handoff')

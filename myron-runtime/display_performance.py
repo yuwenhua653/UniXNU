@@ -84,6 +84,11 @@ def apply_swap_activity(board,replace):
     # is evidence of pending GPU work, and neither may unblock presentation.
     replace(p,'        myron_display_fence_poll(delayUs);',
             '        myron_display_fence_poll(delayUs,known?0u:(detail[2]==2?1u:2u));')
+    # Count only decisions on the normal path. A poll-only hit must still
+    # return through the head validation in kickSwapQueue.
+    replace(p,'            if(pollOnly)return true;',
+            '            if(pollOnly)return true;\n'
+            '            if(detail[2]==4)myron_display_fence_poll(0,3);')
     transport=display/'test_display_transport.py'
     replace(transport,'static bool present=false,known=false;',
             'static bool present=false,known=false,busy=false;')
@@ -112,7 +117,7 @@ def apply_swap_activity(board,replace):
     p=display/'MyronDisplayProbe.cpp'
     replace(p,'static uint32_t shortFencePolls, mediumFencePolls, longFencePolls;',
             'static uint32_t shortFencePolls, mediumFencePolls, longFencePolls;\n'
-            'static uint32_t pendingPolls, lockMissPolls, otherPolls;\n'
+            'static uint32_t pendingPolls, lockMissPolls, otherPolls, provenReady;\n'
             'static uint32_t darkFrames, darkReturns, blankReturns, lateCopies, maxAgeUs;\n'
             'static uint32_t lastDarkMs, lastBlankMs, maxAgeAtMs;\n'
             'static uint32_t firstLitMs, presentN[2], slow50[2], darkUs, blankUs;\n'
@@ -121,7 +126,7 @@ def apply_swap_activity(board,replace):
         n=snprintf(out+used,cap-used,
             "display_frames dark_grid=%u dark_return=%u blank_return=%u age_ge_17ms=%u max_age_us=%u fence_ge_8ms=%u max_fence_us=%u"
             " dark_ms=%u blank_ms=%u max_age_at_ms=%u\n"
-            "display_poll_reason pending=%u lock_miss=%u unknown=%u\n"
+            "display_poll_reason pending=%u lock_miss=%u unknown=%u bo_ready=%u\n"
             "display_lag first_lit_ms=%u n60=%u slow50_60=%u n_after=%u slow50_after=%u dark_us=%u blank_us=%u\n",
             __atomic_load_n(&darkFrames,__ATOMIC_RELAXED),__atomic_load_n(&darkReturns,__ATOMIC_RELAXED),
             __atomic_load_n(&blankReturns,__ATOMIC_RELAXED),__atomic_load_n(&lateCopies,__ATOMIC_RELAXED),
@@ -129,7 +134,7 @@ def apply_swap_activity(board,replace):
             __atomic_load_n(&lastDarkMs,__ATOMIC_RELAXED),__atomic_load_n(&lastBlankMs,__ATOMIC_RELAXED),
             __atomic_load_n(&maxAgeAtMs,__ATOMIC_RELAXED),
             __atomic_load_n(&pendingPolls,__ATOMIC_RELAXED),__atomic_load_n(&lockMissPolls,__ATOMIC_RELAXED),
-            __atomic_load_n(&otherPolls,__ATOMIC_RELAXED),
+            __atomic_load_n(&otherPolls,__ATOMIC_RELAXED),__atomic_load_n(&provenReady,__ATOMIC_RELAXED),
             __atomic_load_n(&firstLitMs,__ATOMIC_RELAXED),
             __atomic_load_n(&presentN[0],__ATOMIC_RELAXED),__atomic_load_n(&slow50[0],__ATOMIC_RELAXED),
             __atomic_load_n(&presentN[1],__ATOMIC_RELAXED),__atomic_load_n(&slow50[1],__ATOMIC_RELAXED),
@@ -175,4 +180,5 @@ extern "C" void myron_display_frame(unsigned kind,uint64_t now,uint64_t age) {
     previous=kind;
 }
 extern "C" void myron_display_fence_poll(unsigned delayUs,unsigned reason) {
+    if(reason==3){__atomic_fetch_add(&provenReady,1u,__ATOMIC_RELAXED);return;}
     __atomic_fetch_add(reason==0?&pendingPolls:reason==1?&lockMissPolls:&otherPolls,1u,__ATOMIC_RELAXED);""")

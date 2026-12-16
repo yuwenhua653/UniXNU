@@ -1,0 +1,101 @@
+diff --git a/device/myron27/drivers/ArmCpu/ArmCpu.cpp b/device/myron27/drivers/ArmCpu/ArmCpu.cpp
+--- a/device/myron27/drivers/ArmCpu/ArmCpu.cpp
++++ b/device/myron27/drivers/ArmCpu/ArmCpu.cpp
+@@ -5,6 +5,7 @@
+ #include <IOKit/IOMemoryDescriptor.h>
+ #include <libkern/c++/OSData.h>
+ #include <libkern/c++/OSSymbol.h>
++#include <mach/machine.h>
+ #include <machine/machine_routines.h>
+ #include <pexpert/pexpert.h>
+ 
+@@ -18,6 +19,9 @@
+ // XNU 12377 boots a CPU inside ml_processor_register().
+ extern "C" uint64_t ml_get_booter_memory_size (void);
+ extern "C" void ml_cpu_init_completed (void);
++// osfmk/kern/processor.c, the same recount path as PROCESSOR_CPU_LOAD_INFO.
++extern "C" processor_t cpu_to_processor (int);
++extern "C" void processor_cpu_load_info (processor_t, natural_t *);
+ extern "C" uint64_t max_mem;
+ extern "C" kern_return_t kernel_thread_start (void (*) (void *, wait_result_t), void *, thread_t *);
+ extern "C" void thread_deallocate (thread_t);
+@@ -193,6 +197,23 @@
+ static uint64_t gRedistStride = 0; // DT redistributor-stride; 0 = infer from GICR_TYPER.VLPIS
+ volatile uint32_t armcpu_gic_stride = 0, armcpu_gic_typer_probe[2];
+ static bool gSmpWanted = false;
++static uint32_t myronWakeNs;
++
++// Only the graphical dual-core profile uses the SM8850 wake estimate.
++// XNU converts powergate_latency from ns to its own absolute timebase.
++// Leave timer programming, interrupt delivery and idle entry to XNU.
++static uint32_t myronWakeLatencyNs (bool smp)
++{
++  unsigned cpus = 0, progress = 0, trace = 0, us = 50;
++  if (!smp || !PE_parse_boot_argn ("cpus", &cpus, sizeof (cpus)) || cpus != 2 ||
++      !PE_parse_boot_argn ("boot-progress", &progress, sizeof (progress)) || progress != 3 ||
++      PE_parse_boot_argn ("myron-boot-trace", &trace, sizeof (trace))) {
++    return 0;
++  }
++  PE_parse_boot_argn ("armcpu-idle-latency-us", &us, sizeof (us));
++  return us <= 50 ? us * 1000U : 0;
++}
++
+ // Secondary nubs never wait for the boot CPU (IOSleep needs the timer that only the boot nub enables): they queue here and
+ // the boot nub, or a late secondary once the boot CPU is registered, finishes them.
+ static class ArmCpu *volatile gPending[ARMCPU_SMP_SLOTS];
+@@ -457,6 +478,9 @@
+   unsigned smp = 0;
+   PE_parse_boot_argn ("sheng-smp", &smp, sizeof (smp));
+   gSmpWanted = smp != 0;
++  // Published before gBootRegistered. Secondaries use this same value.
++  myronWakeNs = myronWakeLatencyNs (gSmpWanted);
++  info.powergate_latency = myronWakeNs;
+   unsigned remote = 0;
+   PE_parse_boot_argn ("sheng-smp-gic", &remote, sizeof (remote));
+   gRemoteGic = remote != 0;
+@@ -505,6 +529,7 @@
+   info.log_id = logicalId;
+   info.cluster_id = static_cast<uint32_t> (ml_get_cluster_number (static_cast<uint32_t> (affinity)));
+   info.cluster_type = clusterType (static_cast<uint32_t> (affinity));
++  info.powergate_latency = myronWakeNs;
+   // startCPU / initCPU can run before ml_processor_register returns.
+   setCPUNumber (info.log_id);
+   setCPUState (kIOCPUStateUninitalized);
+@@ -936,10 +961,22 @@
+ {
+   if (out == nullptr || capacity == 0) { return 0; }
+   const unsigned mibShift = 20;
+-  int n = snprintf (out, capacity,
+-      "[myron compute] boot_mib=%llu vm_mib=%llu topology=%u secondary_running=%u "
+-      "cpu1_step=%u target=%x seen=%x psci=%d fail=%u timer=%u/%u ipi=%u/%u cross_to=%u/%u "
+-      "irq_batch_max=%u full_batches=%llu\n",
++  // Hex cumulative user/system/idle ticks. Difference two log rounds
++  // for load. Valid mask distinguishes an offline CPU from zero ticks.
++  natural_t ticks[2][CPU_STATE_MAX] = {};
++  unsigned valid = 0;
++  for (unsigned i = 0; i < 2 && i < ml_get_topology_info ()->num_cpus; ++i) {
++    if (i && !__atomic_load_n (&armcpu_smp_running, __ATOMIC_RELAXED)) { continue; }
++    processor_t cpu = cpu_to_processor (static_cast<int> (i));
++    if (!cpu) { continue; }
++    processor_cpu_load_info (cpu, ticks[i]);
++    valid |= 1U << i;
++  }
++  // ml_get_booter_memory_size returns the boot reservation, not total DRAM.
++  int n = snprintf (out, capacity,
++      "[myron compute] boot_mib=%llu vm_mib=%llu topology=%u secondary_running=%u "
++      "cpu1_step=%u target=%x seen=%x psci=%d fail=%u timer=%u/%u ipi=%u/%u cross_to=%u/%u "
++      "irq_batch_max=%u full_batches=%llu wake_us=%u ticks=%x:%x/%x/%x,%x/%x/%x\n",
+       (unsigned long long)(ml_get_booter_memory_size () >> mibShift),
+       (unsigned long long)(max_mem >> mibShift),
+       (unsigned)ml_get_topology_info ()->num_cpus,
+@@ -952,6 +989,9 @@
+       __atomic_load_n (&myron_cross_ipis[0], __ATOMIC_RELAXED),
+       __atomic_load_n (&myron_cross_ipis[1], __ATOMIC_RELAXED),
+       __atomic_load_n (&armcpu_irq_drain_most, __ATOMIC_RELAXED),
+-      (unsigned long long)__atomic_load_n (&armcpu_irq_long_drains, __ATOMIC_RELAXED));
++      (unsigned long long)__atomic_load_n (&armcpu_irq_long_drains, __ATOMIC_RELAXED),
++      myronWakeNs / 1000U, valid,
++      ticks[0][CPU_STATE_USER], ticks[0][CPU_STATE_SYSTEM], ticks[0][CPU_STATE_IDLE],
++      ticks[1][CPU_STATE_USER], ticks[1][CPU_STATE_SYSTEM], ticks[1][CPU_STATE_IDLE]);
+   return n <= 0 ? 0 : ((size_t)n < capacity ? (size_t)n : capacity - 1);
+ }

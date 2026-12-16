@@ -94,7 +94,12 @@ def main():
             function(memory, 'STATIC BOOLEAN WindowReg ('),
             function(loader, 'STATIC BOOLEAN MyronCpuProfile ('),
         ]))
+        boot = function(cpu, 'bool ArmCpu::start (')
+        assert boot.index('myronWakeNs = myronWakeLatencyNs (gSmpWanted)') < boot.index(
+            'info.powergate_latency = myronWakeNs;') < boot.index('ml_processor_register (&info')
         (work / 'actual.inc').write_text('\n'.join([
+            function(cpu, 'static uint32_t myronWakeLatencyNs ('),
+            function(cpu, 'extern "C" __attribute__((used, noinline)) size_t myron_compute_snapshot ('),
             function(cpu, 'bool ArmCpu::finishSecondary ('),
             function(cpu, 'void ArmCpu::registerSecondaryThread ('),
             function(cpu, 'kern_return_t ArmCpu::startCPU ('),

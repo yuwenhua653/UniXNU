@@ -59,8 +59,11 @@ void *current_task(){return (void*)0x2222;}
 void proc_selfname(char *p,size_t n){snprintf(p,n,"backboardd");}
 struct Clock {void*cookie=nullptr;uint64_t(*now_us)(void*)=nullptr;int(*idle)(void*)=nullptr;};
 COUNTER_TYPES
-struct Backend {bool dead=false;bool poisoned()const{assert(holding);return dead;}} vm,submit,ring;
-struct {Backend *vm=&::vm,*submit=&::submit,*ring=&::ring;Lock*lock=&::lock;Clock clock;bool kernel_client=true;bool slots[4]={};unsigned closed=0;} g;
+struct Backend {bool dead=false;uint32_t last=0,done=0;
+ uint32_t lastSubmitted()const{assert(holding);return last;}
+ uint32_t completedFence()const{assert(holding);return done;}
+ bool poisoned()const{assert(holding);return dead;}} vm,submit,ring;
+struct {bool published=true;Backend *vm=&::vm,*submit=&::submit,*ring=&::ring;Lock*lock=&::lock;Clock clock;bool kernel_client=true;bool slots[6]={};unsigned closed=0;} g;
 SAMPLE_STATUS
 struct NativeAdrenoClientRecord {unsigned closes=0,slot=0,peak_mib=0;} record;
 NativeAdrenoClientRecord *clientRecord(const char*){assert(holding);return &record;}
@@ -76,7 +79,7 @@ uint64_t getTime(void*){return mockTime;}
 int slowPause(void*){assert(!holding);++idleCount;mockTime+=1000;return 0;}
 uint64_t native_adreno_wait_outer[4];uint32_t native_adreno_view_kept=0,native_adreno_export_stats[4];
 enum {NativeAdrenoHandoffBase=0x7000,NativeAdrenoHandoffLast=0x7003,NativeAdrenoExportMethod=0x7100,
- NativeAdrenoExportMaxPiece=3968,NativeAdrenoMaxClients=4};
+ NativeAdrenoExportMaxPiece=3968,NativeAdrenoMaxClients=6};
 int native_gop_handoff_call(uint32_t,void*,const void*,size_t,void*,size_t){return kIOReturnUnsupported;}
 int boot_log_export_put(uint32_t,uint32_t,uint32_t,const void*,uint32_t){return -1;}
 class NativeAdrenoUserClient {
@@ -98,7 +101,12 @@ public:
    assert(holding && static_cast<const NativeAdrenoAbiWaitFence*>(input)->timeout_ns==0);
    ++pollCount;return mockTime>=readyAt?kIOReturnSuccess:kIOReturnTimeout;
   }
-  assert(holding);++dispatches;if(m==NativeAdrenoMethodBoFree)++frees;return 0;
+  assert(holding);
+  if(m==NativeAdrenoMethodBoAlloc || m==NativeAdrenoMethodBoMap) {
+   bool stable=g.published && !ring.dead && ring.last && ring.last==ring.done;
+   assert(__atomic_load_n(&myron_completed_during_bo,__ATOMIC_ACQUIRE)==(stable?ring.last:0u));
+  } else assert(!__atomic_load_n(&myron_completed_during_bo,__ATOMIC_ACQUIRE));
+  ++dispatches;if(m==NativeAdrenoMethodBoFree)++frees;return 0;
  }
  uint64_t windowPeak(){return 4096;}
  IOReturn releaseAll(const Clock*,uint32_t){assert(holding);if(!closeError)entry.mapping_leases=0;return closeError;}
@@ -166,6 +174,14 @@ int main(){
  {
   AGXDeviceUserClient probe,other;
   auto query=[&](unsigned method){return probe.run(method,nullptr,0,nullptr,0);};
+  for(auto method:{NativeAdrenoMethodBoAlloc,NativeAdrenoMethodBoMap}) {
+   ring.last=ring.done=0;assert(!query(method));
+   ring.last=24;ring.done=23;assert(!query(method));
+   ring.done=24;ring.dead=true;assert(!query(method));ring.dead=false;
+   g.published=false;assert(!query(method));g.published=true;
+   assert(!query(method));
+   assert(!__atomic_load_n(&myron_completed_during_bo,__ATOMIC_ACQUIRE));
+  }
   assert(!query(NativeAdrenoMethodQuery));
   assert(probe.counters.query==1 && !probe.counters.info);
   probe.view_error_=kIOReturnBusy;
@@ -183,7 +199,7 @@ int main(){
  assert(c.run(NativeAdrenoMethodBoCpuMap,nullptr,0,nullptr,0)==kIOReturnBusy && c.counters.cpu==1);
  c.view_error_=0;
  NativeAdrenoAbiBoCpuUnmap u{17,3,0};
- auto release=[&](size_t is=sizeof u,size_t os=0){return c.run(NativeAdrenoMethodBoCpuUnmap,&u,is,nullptr,os);};
+ auto release=[&](size_t is=sizeof(NativeAdrenoAbiBoCpuUnmap),size_t os=0){return c.run(NativeAdrenoMethodBoCpuUnmap,&u,is,nullptr,os);};
  // Wrong handle, stale token, reserved bits and malformed records have no view side effects.
  for(unsigned which=0;which<6;++which){
   u={17,3,0};if(which==0)u.handle=99;if(which==1)u.token=4;if(which==2)u.reserved=1;
@@ -221,6 +237,11 @@ int main(){
  };
  assert(!c.clientClose());worker.join();assert(!c.live_ && !c.view_teardown_ && c.terminates==1);
  assert(c.storage.imports==imports);c.dropping={};
+ AGXDeviceUserClient last;last.kernel_=false;last.slot_=5;g.slots[5]=true;
+ last.storage.closeError=kIOReturnBusy;
+ assert(last.clientClose()==kIOReturnBusy && g.slots[5] && last.live_);
+ last.storage.closeError=0;
+ assert(!last.clientClose() && !g.slots[5] && !last.live_);
  AGXDeviceUserClient failed;failed.storage.closeError=kIOReturnBusy;
  assert(failed.clientClose()==kIOReturnBusy && failed.live_ && !failed.terminates && !failed.view_teardown_);
  failed.storage.closeError=0;assert(!failed.clientClose() && !failed.live_ && failed.terminates==1);

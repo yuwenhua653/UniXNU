@@ -1,16 +1,32 @@
 """Allow a bounded, reclaimable overflow after the early BO pool fills."""
 def patch(text, replace):
+    # Six scoped user clients and the unscoped kernel self-test. Include a
+    # spare interval so that even the last free can be inserted and merged.
+    text = replace(text, 'PoolExtent free[5 * 4096 + 1];', 'PoolExtent free[7 * 4096 + 1];')
+    text = replace(text, 'if(pool.count>=5 * 4096 + 1)', 'if(pool.count>=7 * 4096 + 1)')
     text = replace(text, '#include "NativeAdrenoMemory.h"',
         '#include "NativeAdrenoMemory.h"\n#include <mach/vm_param.h>\n#include "MyronGpuSharedMemory.h"')
     text = replace(text, 'extern "C" {volatile uint32_t native_adreno_pool_stats[8];}',
         'extern "C" {volatile uint32_t native_adreno_pool_stats[8];\n'
         'volatile uint32_t myron_gpu_overflow_stats[4];} // bytes, peak bytes, grants, refusals')
+    # If the large profile cannot obtain 320 contiguous MiB, try the
+    # established 256 MiB first rather than immediately dropping to 160.
+    text = replace(text, 'IOReturn NativeAdrenoMemory::reservePool(unsigned bits,size_t bytes)',
+                   'static IOReturn myron_try_pool(unsigned bits,size_t bytes)')
+    text = replace(text, 'IOReturn NativeAdrenoMemory::allocate(size_t bytes,', '''IOReturn NativeAdrenoMemory::reservePool(unsigned bits,size_t bytes)
+{
+    const IOReturn result=myron_try_pool(bits,bytes);
+    if(result==kIOReturnNoMemory && bytes==(size_t(MyronLargePoolMiB)<<20))
+        return myron_try_pool(bits,size_t(MYRON_GPU_POOL_MIB)<<20);
+    return result;
+}
+IOReturn NativeAdrenoMemory::allocate(size_t bytes,''')
     text = replace(text, '    IOOptionBits options=static_cast<IOOptionBits>(kIODirectionInOut)', '''    // All callers serialize allocation/release under the resource gate. Keep
     // the early pool, but allow a finite amount of ordinary wired backing when
     // it fills. Unlike the pool, overflow pages return to VM on BO release.
     // Charge after descriptor creation and before prepare, so failed cleanup
     // and quarantined DMA memory continue to consume the budget.
-    const uint32_t overflow_limit = myron_gpu_shared_overflow_bytes(max_mem);
+    const uint32_t overflow_limit = myron_gpu_remaining_overflow_bytes(max_mem,pool.bytes);
     if(pooled && (bytes>overflow_limit ||
         myron_gpu_overflow_stats[0]>overflow_limit-bytes)) {
         myron_gpu_overflow_stats[3]=myron_gpu_overflow_stats[3]+1;return kIOReturnNoResources;
@@ -41,6 +57,14 @@ def patch(text, replace):
     return text
 
 def patch_client(source, header, replace):
+    # Slots 0..5 are independent. Only slot 6 is the kernel self-test.
+    source = replace(source, 'native_adreno_window_overflow[4][3]', 'native_adreno_window_overflow[6][3]')
+    source = replace(source, 'if(slot<4) {', 'if(slot<6) {')
+    source = replace(source, 'Per client slot (4, the kernel', 'Per client slot (6, the kernel')
+    source = replace(source, 'native_adreno_client_stats[5][6]', 'native_adreno_client_stats[7][6]')
+    source = replace(source, 'window_bytes?queue_base/NativeAdrenoAbiMaxQueues:4;',
+                     'window_bytes?queue_base/NativeAdrenoAbiMaxQueues:6;')
+    source = replace(source, 'native_adreno_client_stats[slot<4?slot:4]', 'native_adreno_client_stats[slot<6?slot:6]')
     # The two publisher paths report a high-water mark relative to the
     # client's VA window. Opening a fresh window resets the raw peak to 0.
     header = replace(header, 'uint64_t windowPeak() const {return window_peak_;}',

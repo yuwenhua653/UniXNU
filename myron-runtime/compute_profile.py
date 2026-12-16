@@ -57,6 +57,8 @@ def apply(root):
                    cwd=root, check=True)
     subprocess.run(['patch', '-s', '-F', '0', '-p1', '-i', str(HERE / 'myron-smp-irq.patch')],
                    cwd=root, check=True)
+    subprocess.run(['patch', '-s', '-F', '0', '-p1', '-i', str(HERE / 'myron-cpu-wake.patch')],
+                   cwd=root, check=True)
     subprocess.run(['patch', '-s', '-F', '0', '-p1', '-i', str(HERE / 'myron-firmware-logo.patch')],
                    cwd=root, check=True)
     subprocess.run(['patch', '-s', '-F', '0', '-p1', '-i', str(HERE / 'myron-logo-handoff.patch')],

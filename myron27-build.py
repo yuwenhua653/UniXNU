@@ -30,7 +30,7 @@ if os.environ.get('MYRON_METAL_ARTIFACT') and not options.source_only:
  check_current(json.loads((here/'myron-gpu/metal-addon-contract.json').read_bytes())['component'], here)
  sys.path.pop(0)
 TOUCH_SOURCES = ('board.patch', 'touch_build.py', 'MyronDigitizer.cpp', 'MyronTouchStart.cpp', 'MyronTouchBoard.h', 'MyronTouchPower.h',
-                 'MyronPowerKey.h', 'MyronPowerHardware.h', 'MyronSE19Bus.h', 'MyronFirmwareTouch.h', 'MyronFT3683.c', 'MyronFT3683.h', 'fts_myron_frame.h',
+                 'MyronPowerKey.h', 'MyronPowerHardware.h', 'MyronGauge.h', 'MyronBattery.cpp', 'MyronSE19Bus.h', 'MyronFirmwareTouch.h', 'MyronFT3683.c', 'MyronFT3683.h', 'fts_myron_frame.h',
                  'iphone12-1-hid-24A446.json', 'test_touch.c')
 def root_qualification_identity(fixture):
  return {'gpu_mode':hashlib.sha256(os.environ.get('MYRON_GPU_NATIVE','0').encode()).hexdigest(),

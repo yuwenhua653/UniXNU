@@ -1,7 +1,43 @@
 """Board-local fixes to the pinned IOKit frontend; the wire ABI is unchanged."""
 
 
+def patch_windows(text, replace):
+    return replace(text, '''/* GPU address windows inside the board's VA range (GpuPowerProbe gDeviceInfo: 0x20000000..0x80000000 of the 2 GiB aperture). Slot 0 is the
+ * render server's (it held the whole 1.5 GiB alone before int-155 and used at most a few hundred MiB); slots 1 and 2 are for other Metal
+ * processes. A kernel connection (the board's self-test) maps where it likes and is never scoped. */
+/* Slot 0 is the render server's 1 GiB (it reached 934 MiB in int-196); the rest of the aperture is shared by three more processes (PosterBoard for the
+ * wallpaper, iconservicesagent for the icons, WidgetRenderer_Default for the widgets: int-196's screen pictures showed a black wallpaper and white widget
+ * boxes, none of which had a native device), 170 MiB each (page aligned). int-198: iconservicesagent reached 128 MiB into its window and then lost its
+ * Metal device; whether the window is the cause is what the [gpu windows] log row decides before these sizes change. */
+enum : unsigned {NativeAdrenoMaxClients=4};
+static const struct {uint64_t start,bytes;} kClientWindows[NativeAdrenoMaxClients]={
+    {0x20000000ull,0x40000000ull},{0x60000000ull,0x0AAA9000ull},{0x6AAA9000ull,0x0AAA9000ull},{0x75552000ull,0x0AAA9000ull}};''', '''// Myron client windows: the lower GPU context maps [0,2 GiB). Preserve
+// windows 0..3. The kernel buffers occupy the low 5 MiB, GMEM is at
+// 64..82 MiB; leave the first 160 MiB private. No physical allocation,
+// change to the SMMU address width, or extension of the Metal wire ABI.
+enum : unsigned {NativeAdrenoMaxClients=6};
+static constexpr struct {uint64_t start,bytes;} kClientWindows[NativeAdrenoMaxClients]={
+    {0x20000000ull,0x40000000ull},{0x60000000ull,0x0AAA9000ull},
+    {0x6AAA9000ull,0x0AAA9000ull},{0x75552000ull,0x0AAA9000ull},
+    {0x0A000000ull,0x0B000000ull},{0x15000000ull,0x0B000000ull}};
+static constexpr bool myron_windows_valid() {
+    for(unsigned i=0;i<NativeAdrenoMaxClients;++i) {
+        const auto &w=kClientWindows[i];
+        if(!w.bytes || ((w.bytes|w.start)&4095) || w.start<0x0A000000ull ||
+           w.start>=0x80000000ull || w.bytes>0x80000000ull-w.start)return false;
+        for(unsigned j=0;j<i;++j) {
+            const auto &p=kClientWindows[j];
+            if(w.start<p.start+p.bytes && p.start<w.start+w.bytes)return false;
+        }
+    }
+    return true;
+}
+static_assert(myron_windows_valid(),"overlapping or out-of-range client windows");
+// End Myron client windows''')
+
+
 def patch(text, replace):
+    text = patch_windows(text, replace)
     text = replace(text, '#include <kern/thread.h>',
                    '#include <kern/thread.h>\n#include <kern/task.h>')
     text = replace(text, '    bool live_=false;', '''    bool live_=false;
@@ -197,6 +233,18 @@ def patch_status(text, replace):
     # allocation refusal or ordinary queue context switch is a suspend.
     text = replace(text, 'bool AGXDeviceUserClient::mount(bool kernel)', '''
 static NativeAdrenoStatus myron_device_status{};
+// A positive value exists only under g.lock during a non-submitting BO
+// operation. The last hardware wait already observed this exact fence.
+// Never extrapolate a completion from a busy lock or a timeout.
+static uint32_t myron_completed_during_bo;
+static bool myron_offer_completed_bo(uint32_t method) {
+    if(method!=NativeAdrenoMethodBoAlloc && method!=NativeAdrenoMethodBoMap)return false;
+    if(!g.published || !g.ring || g.ring->poisoned())return false;
+    const auto target=g.ring->lastSubmitted();
+    if(!target || target!=g.ring->completedFence())return false;
+    __atomic_store_n(&myron_completed_during_bo,target,__ATOMIC_RELEASE);
+    return true;
+}
 static void myron_sample_gpu_status() {
     // Called only under g.lock. No MMIO and no attempt to reset the device.
     if(!myron_device_status.faults() &&
@@ -212,7 +260,9 @@ bool AGXDeviceUserClient::mount(bool kernel)''')
                    '''        connection->lockCore();
         if(method==NativeAdrenoMethodGetStatus && connection->live_ && !connection->view_error_)
             myron_sample_gpu_status();
-        status=connection->view_error_?connection->view_error_:connection->live_?connection->core_->dispatch(method,input,input_size,output,output_size,&g.clock):kIOReturnNotReady;''')
+        const bool offered=connection->live_ && !connection->view_error_ && myron_offer_completed_bo(method);
+        status=connection->view_error_?connection->view_error_:connection->live_?connection->core_->dispatch(method,input,input_size,output,output_size,&g.clock):kIOReturnNotReady;
+        if(offered)__atomic_store_n(&myron_completed_during_bo,0u,__ATOMIC_RELEASE);''')
     return text
 
 

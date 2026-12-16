@@ -63,7 +63,7 @@ def main():
         subprocess.run([a.cc, '-std=c11', *flags, '-Wall', '-Wextra', '-Werror', HERE/'test_policy.c', '-o', exe], check=True)
         results['policy'] = subprocess.check_output([exe], env=env, text=True).strip()
         # Exercise the actual staged free-list functions, beyond the old 512
-        # extents. All 20480 possible client allocations must be recoverable.
+        # extents. All 28672 possible client allocations must be recoverable.
         memory = (driver/'NativeAdrenoMemory.cpp').read_text()
         block = memory[memory.index('struct PoolExtent'):memory.index('\n}\nsize_t NativeAdrenoMemory::poolBytes()')]
         test = root/'pool.cpp'
@@ -75,7 +75,7 @@ class IOBufferMemoryDescriptor;
 volatile uint32_t native_adreno_pool_stats[8];
 ''' + block + '''
 int main() {
-    constexpr unsigned n=20480;
+    constexpr unsigned n=28672;
     size_t offsets[n];
     pool.free[0]={0,n*4096}; pool.count=1;
     for(unsigned i=0;i<n;++i)assert(poolTake(4096,&offsets[i]));
@@ -85,7 +85,7 @@ int main() {
     for(unsigned i=1;i<n;i+=2)poolGive(offsets[i],4096);
     assert(pool.count==1 && !pool.used && pool.free[0].bytes==n*4096);
     size_t all=1;assert(poolTake(n*4096,&all) && !all);
-    puts("PASS: 20480 fragmented BO extents coalesce without lost memory");
+    puts("PASS: 28672 fragmented BO extents coalesce without lost memory");
 }
 ''')
         exe = root/'pool'

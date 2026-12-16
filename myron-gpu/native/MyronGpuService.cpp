@@ -871,9 +871,12 @@ void runSteps() {
     if (chip != 0x44050a31u) return;
     gDeviceInfo.chip_id = chip;
     unsigned pool = MYRON_GPU_POOL_MIB;
-    PE_parse_boot_argn("myron-gpu-pool", &pool, sizeof pool);
-    native_adreno_pool_mib = myron_gpu_pool_mib(pool);
+    const bool overridePool = PE_parse_boot_argn("myron-gpu-pool", &pool, sizeof pool);
+    native_adreno_pool_mib = myron_gpu_reservation_mib(max_mem,pool,overridePool);
     if (!cpPrepare()) return;
+    // The context records the requested amount, including on a 320 -> 256
+    // fallback. Report the reservation that actually backed the BO pool.
+    native_adreno_pool_stats[0] = uint32_t(NativeAdrenoMemory::poolBytes() >> 20);
     m.ran = 1;
     const Mode8 &p = gM8;
     // adreno_hw_init's ring through NativeAdrenoRing on the A8XX table (base, control, rptr shadow at memptrs+0, WPTR and the fence
@@ -1007,16 +1010,21 @@ extern "C" size_t myron_gpu_snapshot(char *out, size_t cap) {
                 (unsigned long long)live.waits[2],(unsigned long long)live.waits[3],live.short_polls[0],live.short_polls[1]);
             if(n>0)used+=(size_t)n<cap-used?(size_t)n:cap-used-1;
         }
-        for(unsigned i=0;live.available && i<5 && used<cap-1;++i) {
-            const uint32_t *c=live.clients[i];
-            n=snprintf(out+used,cap-used,"gpu_client slot=%u live=%u peak=%u refused=%u status=%08x bytes=%u windowMiB=%u\n",
-                i,c[0],c[1],c[2],c[3],c[4],c[5]);
-            if(n>0)used+=(size_t)n<cap-used?(size_t)n:cap-used-1;
-        }
-        // Preserve room for every renderer and failure line in the 6 KiB
-        // snapshot. Dense method tables use calls/errors/status/us32.
+        // Preserve room for every renderer and failure line in 6 KiB.
+        // Dense client rows keep the same field order. The last row is
+        // the kernel self-test. Dense methods use calls/errors/status/us32.
         unsigned activeMethods=0;
         if(live.available)for(const auto &m:live.methods)if(m[0])++activeMethods;
+        for(unsigned i=0;live.available && i<sizeof(live.clients)/sizeof(live.clients[0]) && used<cap-1;++i) {
+            const uint32_t *c=live.clients[i];
+            if(activeMethods>12)
+                n=snprintf(out+used,cap-used,"gpu_client slot=%u %u/%u/%u/%08x/%u/%u\n",
+                    i,c[0],c[1],c[2],c[3],c[4],c[5]);
+            else
+                n=snprintf(out+used,cap-used,"gpu_client slot=%u live=%u peak=%u refused=%u status=%08x bytes=%u windowMiB=%u\n",
+                    i,c[0],c[1],c[2],c[3],c[4],c[5]);
+            if(n>0)used+=(size_t)n<cap-used?(size_t)n:cap-used-1;
+        }
         for(unsigned i=0;live.available && i<20 && used<cap-1;++i) {
             const uint32_t *m=live.methods[i];if(!m[0])continue;
             if(activeMethods>12)
@@ -1027,7 +1035,8 @@ extern "C" size_t myron_gpu_snapshot(char *out, size_t cap) {
         }
         if(live.available && used<cap-1) {
             n=snprintf(out+used,cap-used,"gpu_overflow bytes=%u peak=%u grants=%u refused=%u limit=%u\n",
-                live.overflow[0],live.overflow[1],live.overflow[2],live.overflow[3],myron_gpu_shared_overflow_bytes(max_mem));
+                live.overflow[0],live.overflow[1],live.overflow[2],live.overflow[3],
+                myron_gpu_remaining_overflow_bytes(max_mem,uint64_t(live.pool[0])<<20));
             if(n>0)used+=(size_t)n<cap-used?(size_t)n:cap-used-1;
         }
         // Provider order and fields match MyronGpuRuntime::Renderer. Count a

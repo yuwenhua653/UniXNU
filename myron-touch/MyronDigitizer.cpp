@@ -23,6 +23,7 @@ static uint32_t bottomStarts, homeSwipes, homePending, homePresses, homeReleases
 static myron_home_counts homeCounts;
 static int keyStatus;
 
+extern "C" size_t myron_battery_snapshot(char *,size_t);
 extern "C" size_t myron_touch_snapshot(char *out, size_t cap) {
     if (!out || !cap) return 0;
     int n = snprintf(out, cap, "[myron touch] se=%d rail=%d rsc_id=%08x config=%08x probe=%d chip=%04x hid_reports=%u\n[myron key] bits=%u reports=%u errors=%u status=%d observed_us=%llu accepted_us=%llu max_poll_gap_us=%llu pon=%02x vol_up_ready=%u cfg=%08x level=%u up_presses=%u down_presses=%u\n"
@@ -54,7 +55,8 @@ extern "C" size_t myron_touch_snapshot(char *out, size_t cap) {
         __atomic_load_n(&homeCounts.outer,__ATOMIC_RELAXED),
         __atomic_load_n(&homeCounts.late,__ATOMIC_RELAXED),
         __atomic_load_n(&homeCounts.recovered,__ATOMIC_RELAXED));
-    return n < 0 ? 0 : ((size_t)n < cap ? (size_t)n : cap-1);
+    const size_t used = n < 0 ? 0 : ((size_t)n < cap ? (size_t)n : cap-1);
+    return used + myron_battery_snapshot(out+used,cap-used);
 }
 
 static_assert(sizeof(IOHIDDevice) == 0xd0, "Wrong iPhone HID superclass ABI");

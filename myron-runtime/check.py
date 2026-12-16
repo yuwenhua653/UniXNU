@@ -10,6 +10,14 @@ subprocess.run([__import__('sys').executable,str(here/'test_data_start.py'),
                 '--device',str(device),'--ramblock',str(a.ramblock),'--cxx',a.cxx],check=True)
 subprocess.run([__import__('sys').executable,str(here/'test_data_dyld.py'),
                 '--device',str(device),'--cc',a.cxx],check=True)
+subprocess.run([a.cxx,'-std=c++17','-Wall','-Wextra','-Werror','-fsanitize=undefined',
+                '-I',str(device/'touch'),str(here/'test_myron_gauge.cpp'),'-o',str(device/'test-gauge')],check=True)
+subprocess.run([str(device/'test-gauge')],check=True)
+subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-fsanitize=undefined',
+                str(here.parent/'tests/test_myron_wlan_assoc.c'),'-o',str(device/'test-wlan-assoc')],check=True)
+subprocess.run([str(device/'test-wlan-assoc')],check=True)
+subprocess.run([__import__('sys').executable,str(here/'test_myron_battery.py'),
+                '--device',str(device),'--cxx',a.cxx],check=True)
 subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-fsanitize=undefined',str(here/'test_apfs_growth.c'),'-o',str(device/'test-apfs-growth')],check=True)
 subprocess.run([str(device/'test-apfs-growth')],check=True)
 subprocess.run([__import__('sys').executable,str(here/'test_data_helper_launch.py')],check=True)

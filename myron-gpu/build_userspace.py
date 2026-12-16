@@ -104,6 +104,8 @@ def build(root):
     from test_metal_compositor import check_iosurface
     check_iosurface(root, "clang++")
     prepare_dependencies(root)
+    from test_metal_compositor import check_inactive_colors
+    check_inactive_colors(root)
     # Exercise the exact patched Mesa macros before starting the macOS build.
     from test_turnip_dynamic_state import check as check_dynamic_state
     check_dynamic_state(root/'.cache/mesa-work', 'clang++')

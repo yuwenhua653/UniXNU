@@ -179,7 +179,8 @@ BRIDGE_TARGET = args.target''')
     recipe.write_text(text)
     bridge = out/'scripts/build-adreno-metal-bridge.py'
     runtime_patches = ['0001-metal2vulkan-ios-host-pages.patch',
-                       '0003-metal2vulkan-myron-workers.patch']
+                       '0003-metal2vulkan-myron-workers.patch',
+                       '0006-metal2vulkan-myron-inactive-colors.patch']
     for name in runtime_patches:
         copy(ROOT/'myron-gpu/patches'/name, 'drivers/AdrenoMetal/bridge/patches/'+name)
     tail = "'0064-copies-leave-unreachable-pages-alone.patch'"

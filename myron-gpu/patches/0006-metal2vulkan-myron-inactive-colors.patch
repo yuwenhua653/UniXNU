@@ -1,0 +1,28 @@
+diff --git a/crates/metal2vulkan/src/pipeline/compile.rs b/crates/metal2vulkan/src/pipeline/compile.rs
+--- a/crates/metal2vulkan/src/pipeline/compile.rs
++++ b/crates/metal2vulkan/src/pipeline/compile.rs
+@@ -319,6 +319,24 @@ fn color_inputs_attached(spec: &air::Entry, inputs: InputsFrom<'_>) -> Result<(), Error> {
+                 .is_some_and(Option::is_some),
+         };
+         if !attached {
++            // On this iOS target only, a single RGBA16Float pass can retain
++            // auxiliary color declarations after constants remove the last
++            // read. Use the same specialized AIR operand walk as fetch_inputs.
++            // Never infer absence from a missing body, a mask or a shader name.
++            if cfg!(target_os = "ios")
++                && matches!(color, 1 | 2)
++                && pass.color_group.is_none()
++                && pass.rasterization_enabled
++                && pass.raster_sample_count == 1
++                && pass.color_attachments[0]
++                    == Some(ColorAttachmentDescriptor::new(crate::metal::PixelFormat::RGBA16Float))
++                && pass.color_attachments[1..].iter().all(Option::is_none)
++                && spec.module.func(spec.func).and_then(|f| f.body.as_ref()).is_some_and(|body| {
++                    !crate::lower::users::params_used(body).contains(&b.param)
++                })
++            {
++                continue;
++            }
+             return Err(Error::InvalidDescriptor(DescriptorError::ColorAttachment {
+                 index: color,
+                 metal: MetalAnswer::NilWithError,

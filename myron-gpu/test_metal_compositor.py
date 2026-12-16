@@ -342,6 +342,119 @@ def section(src, begin, end):
     return src[first:src.index(end, first)]
 
 
+def check_inactive_colors(root):
+    """Run the exact patched AIR attachment gate on small Rust peers before LTO."""
+    translator = root/'.cache/gpu-reference/metal2vulkan'
+    patch = root/'drivers/AdrenoMetal/bridge/patches/0006-metal2vulkan-myron-inactive-colors.patch'
+    rel = 'crates/metal2vulkan/src/pipeline/compile.rs'
+    def pinned(name):
+        return subprocess.check_output(['git', '-C', translator, 'show', 'HEAD:'+name], text=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        source = tmp/rel
+        source.parent.mkdir(parents=True)
+        source.write_text(pinned(rel))
+        subprocess.run(['git', 'init', '-q'], cwd=tmp, check=True)
+        subprocess.run(['git', 'apply', patch.resolve()], cwd=tmp, check=True)
+        compile_rs = source.read_text()
+        assert 'color_inputs_attached(&specialized.spec, inputs)?;' in compile_rs
+        assert 'color_inputs_attached(&spec, r.inputs)?;' in compile_rs
+        gate = section(compile_rs, 'fn color_inputs_attached(', '\n}\n') + '\n}'
+        assert gate.count('cfg!(target_os = "ios")') == 1
+        gate = gate.replace('cfg!(target_os = "ios")', 'cfg!(myron_ios)')
+        users = section(pinned('crates/metal2vulkan/src/lower/users.rs'),
+                        'pub(crate) fn params_used(', '\n}\n') + '\n}'
+        peer = r'''
+use std::collections::{BTreeMap, BTreeSet};
+#[derive(Clone, Copy, PartialEq)]
+struct ColorAttachmentDescriptor(metal::PixelFormat, bool);
+mod metal { #[derive(Clone, Copy, PartialEq)] pub enum PixelFormat { RGBA16Float, Other } }
+impl ColorAttachmentDescriptor {
+    fn new(fmt:metal::PixelFormat) -> Self { Self(fmt, false) }
+}
+struct Group { present: BTreeSet<u32> }
+#[derive(Clone, Copy)]
+struct Pass<'a> {
+    color_group:Option<&'a Group>, rasterization_enabled:bool, raster_sample_count:u32,
+    color_attachments:[Option<ColorAttachmentDescriptor>;8],
+}
+enum InputsFrom<'a> { Fragment(Pass<'a>), Other }
+enum AbiInt { Const(u32) }
+enum ParamRole { ColorInput{index:AbiInt}, Other }
+struct Param { role:ParamRole, param:u32 }
+struct Ep { params: Vec<Param> }
+struct Module(Option<Function>);
+impl Module { fn func(&self,_:u32)->Option<&Function>{self.0.as_ref()} }
+struct Function { body:Option<Body> }
+struct Body { insts:BTreeMap<u32,Inst> }
+struct Inst {kind:Kind}
+struct Kind(Vec<Value>);
+#[derive(Clone, Copy)] enum Value { Arg(Arg), Other }
+#[derive(Clone, Copy)] struct Arg(u32);
+impl Arg { fn raw(self)->u32{self.0} }
+impl Kind {fn for_each_value(&self,mut f:impl FnMut(Value)){for v in &self.0 {f(*v)}}}
+mod air { pub struct Entry{pub(crate) module:crate::Module,pub(crate) func:u32,pub(crate) ep:crate::Ep} }
+mod lower {pub mod users {use super::super::*;
+USERS
+}}
+#[derive(Debug,PartialEq)] enum Error { InvalidDescriptor(DescriptorError) }
+#[derive(Debug,PartialEq)] enum DescriptorError { ColorAttachment{index:u32,metal:MetalAnswer} }
+#[derive(Debug,PartialEq)] enum MetalAnswer { NilWithError }
+GATE
+fn entry(index:u32, reads:Vec<Value>)->air::Entry {
+    let inst=Inst{kind:Kind(reads)};
+    let body=Body{insts:BTreeMap::from([(0,inst)])};
+    let ep=Ep{params:vec![Param{role:ParamRole::Other,param:0},
+        Param{role:ParamRole::ColorInput{index:AbiInt::Const(index)},param:7}]};
+    air::Entry{module:Module(Some(Function{body:Some(body)})),func:0,ep}
+}
+fn main(){
+    let mut pass=Pass{color_group:None,rasterization_enabled:true,raster_sample_count:1,
+                      color_attachments:[None;8]};
+    pass.color_attachments[0]=Some(ColorAttachmentDescriptor::new(metal::PixelFormat::RGBA16Float));
+    let check=|e:&air::Entry,p:Pass<'_>|color_inputs_attached(e,InputsFrom::Fragment(p));
+    let err=|index|Err(Error::InvalidDescriptor(DescriptorError::ColorAttachment{
+        index,metal:MetalAnswer::NilWithError}));
+    for index in [1,2] {
+        let mut dead=entry(index,vec![Value::Arg(Arg(0)),Value::Other]);
+        let live=entry(index,vec![Value::Arg(Arg(7))]);
+        assert!(color_inputs_attached(&live,InputsFrom::Other).is_ok());
+        assert_eq!(check(&dead,pass),if cfg!(myron_ios){Ok(())}else{err(index)});
+        assert_eq!(check(&live,pass),err(index));
+        let mut present=pass;
+        present.color_attachments[index as usize]=pass.color_attachments[0];
+        assert!(check(&live,present).is_ok());
+        assert_eq!(check(&dead,Pass{raster_sample_count:4,..pass}),err(index));
+        assert_eq!(check(&dead,Pass{rasterization_enabled:false,..pass}),err(index));
+        let group=Group{present:BTreeSet::from([0])};
+        assert_eq!(check(&dead,Pass{color_group:Some(&group),..pass}),err(index));
+        let mut other=pass;
+        other.color_attachments[3]=pass.color_attachments[0];
+        assert_eq!(check(&dead,other),err(index));
+        other=pass;other.color_attachments[0]=Some(ColorAttachmentDescriptor::new(metal::PixelFormat::Other));
+        assert_eq!(check(&dead,other),err(index));
+        other=pass;other.color_attachments[0].as_mut().unwrap().1=true;
+        assert_eq!(check(&dead,other),err(index));
+        dead.module=Module(Some(Function{body:None}));
+        assert_eq!(check(&dead,pass),err(index));
+        dead.module=Module(None);
+        assert_eq!(check(&dead,pass),err(index));
+    }
+    assert_eq!(check(&entry(3,vec![]),pass),err(3));
+    let mut mixed=entry(1,vec![Value::Arg(Arg(8))]);
+    mixed.ep.params.push(Param{role:ParamRole::ColorInput{index:AbiInt::Const(2)},param:8});
+    assert_eq!(check(&mixed,pass),err(if cfg!(myron_ios){2}else{1}));
+}
+'''.replace('USERS',users).replace('GATE',gate)
+        path=tmp/'check.rs'
+        path.write_text(peer)
+        for cfg in ([], ['--cfg','myron_ios']):
+            exe=tmp/'check'
+            subprocess.run(['rustc','+1.98.0','--edition','2024','-D','warnings',*cfg,path,'-o',exe],check=True)
+            subprocess.run([exe],check=True,timeout=10)
+    print('PASS: inactive iOS auxiliary declarations, live fetch refusal and normal stage validation')
+
+
 def check_iosurface(root, cxx):
     """Run the resolved target methods and the dynamic count override as C++."""
     import json

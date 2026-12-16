@@ -2,14 +2,18 @@
  * checked, read-only originals. Keep the sealed assets and metadata below
  * the union. No catalog, poster database, cache or GPU addon is changed. */
 struct myron_wp_edit {
-    uint32_t start, length, image, slash;
+    uint32_t start;
+    uint16_t length;
+    uint8_t image, slash;
 };
 struct myron_wp_layer {
     char point[224], source[96];
     uint8_t before[32], after[32];
     uint32_t length, dark, count;
-    struct myron_wp_edit edits[128];
+    struct myron_wp_edit edits[256];
 };
+/* 24A446 uses 252 references in one layer. Keep the old 2 KiB budget. */
+_Static_assert(sizeof(((struct myron_wp_layer *)0)->edits) == 2048, "wallpaper edit budget");
 /* MYRON_WALLPAPER_CONSTANTS */
 
 static volatile int myron_wp_stage[2], myron_wp_status[2];
@@ -48,11 +52,12 @@ myron_wp_read(const struct myron_wp_layer *layer, uint8_t *bytes, uint32_t *outp
     if (!error && resid) error=EIO;
     if (!error) error=myron_wp_check(bytes,layer->length,layer->before);
     if (error) return error;
+    if (layer->count > sizeof layer->edits / sizeof layer->edits[0]) return EINVAL;
     uint32_t from=0, to=0;
     for (uint32_t i=0;i<layer->count;i++) {
         const struct myron_wp_edit *e=&layer->edits[i];
         char name[16];
-        int n=snprintf(name,sizeof name,"%smyron-%02u.png",e->slash?"/":"",e->image);
+        int n=snprintf(name,sizeof name,"%smyron-%02u.png",e->slash?"/":"",(unsigned)e->image);
         if (n!=(e->slash?13:12) || e->start<from || e->start>layer->length ||
             e->length>layer->length-e->start || e->length<(uint32_t)n) return EINVAL;
         memmove(bytes+to,bytes+from,e->start-from);

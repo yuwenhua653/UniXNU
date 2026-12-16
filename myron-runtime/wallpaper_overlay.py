@@ -25,7 +25,10 @@ ROOT = 'Library/Wallpaper/Collections'
 # Reserve space for both edit tables, other constants and segment alignment.
 BUDGET = 64 * 1024
 CAML_LIMIT = 512 * 1024
-LIMIT = 128
+# 252 uses of 11 images on 24A446. Match MyronWallpaper.h: uint32 offset,
+# uint16 span and two uint8 fields. Each table still occupies 2048 bytes.
+LIMIT = 256
+MAX_SPAN = 0xffff
 # Match the next quoted value *inside an Expat-validated start tag* only.
 ATTRIBUTE = re.compile(rb"""[^"'<>]*(?:"([^"]*)"|'([^']*)')""")
 
@@ -123,6 +126,7 @@ def inspect(root, directory, layer, name, count):
         slash = int(token.startswith('/'))
         require(a >= cursor and b <= len(raw), 'overlapping CAML references')
         require(b-a >= len(filename(i)) + slash, 'insufficient in-place replacement space')
+        require(b-a <= MAX_SPAN, 'CAML reference exceeds uint16 length')
         edits.append([a, b-a, i, slash])
         output.extend(raw[cursor:a])
         output.extend(('/'*slash + filename(i)).encode())
@@ -205,7 +209,8 @@ def inputs(path):
         cursor, ids = 0, set()
         for start, size, index, slash in layer['edits']:
             require(all(type(v) is int for v in (start, size, index, slash)) and 0 <= index < count and
-                    slash in (0,1) and start >= cursor and size >= len(filename(index)) + slash and start + size <= layer['length'],
+                    slash in (0,1) and start >= cursor and len(filename(index)) + slash <= size <= MAX_SPAN and
+                    start + size <= layer['length'],
                     'invalid edit')
             cursor = start + size
             ids.add(index)

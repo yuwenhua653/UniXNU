@@ -169,8 +169,33 @@ class WallpaperOverlay(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'invalid edit'):
             wp.constants(self.plan)
 
-    def test_real_c_installer_and_linked_art(self):
+    def test_edit_table_capacity_and_field_width(self):
+        raw = self.docs[0].read_bytes()
+        extra = b'<i src="assets/Background%20Light.HEIC"/>'
+        path = self.docs[0]
+        path.write_bytes(raw.replace(b'</caml>', extra*254 + b'</caml>'))
+        with self.assertRaisesRegex(ValueError, 'edit limit'):
+            self.plan_files()
+        path.write_bytes(raw.replace(b'</caml>', extra*253 + b'</caml>'))
         self.plan_files()
+        layers = json.loads(self.plan.read_bytes())
+        self.assertEqual(len(layers[0]['edits']), 256)
+        # An otherwise in-bounds edit must not silently truncate in the C table.
+        layer = layers[1]
+        layer['edits'][-1][1] = 65536
+        layer['length'] = layer['edits'][-1][0] + 65536
+        self.plan.write_text(json.dumps(layers))
+        with self.assertRaisesRegex(ValueError, 'invalid edit'):
+            wp.constants(self.plan)
+
+    def test_real_c_installer_and_linked_art(self):
+        # Match the observed reference count with synthetic data; repeated
+        # image uses must each be rewritten by the compiled installer.
+        floating = self.docs[1]
+        extra = b'<i src="assets/Shape%200.HEIC"/>'
+        floating.write_bytes(floating.read_bytes().replace(b'</caml>', extra*240 + b'</caml>'))
+        self.plan_files()
+        self.assertEqual(len(json.loads(self.plan.read_bytes())[1]['edits']), 252)
         template=Path(wallpaper_catalog.__file__).with_name('MyronGpuAddonPrepare.h').read_text()
         generated=wp.integrate(template, self.plan)
         self.assertIn('[myron wallpaper] err=%d B=%d/%d F=%d/%d', generated)

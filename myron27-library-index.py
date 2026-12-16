@@ -557,10 +557,12 @@ def main():
    board = tomllib.loads((a.device/'board.toml').read_text())
    fallback = board['adt']['product']['string']['compatible-device-fallback']
    details = verify_default_wallpaper(os_root,fallback,artwork=board['adt']['product']['u32'],decode_images=True)
-   details['overlay'] = check_wallpaper_overlay(os_root, details, work)
+   overlay = check_wallpaper_overlay(os_root, details, work)
+   print('Verified wallpaper slots, edit counts and PNG bytes:', overlay, flush=True)
    bundle = plistlib.loads((os_root/'Applications/PosterBoard.app/Info.plist').read_bytes())
-   details.update(os_build=volume.BUILD, poster_bundle=bundle['CFBundleIdentifier'])
-   (out/'myron-wallpaper-assets.json').write_text(json.dumps(details,indent=2)+'\n')
+   require(bool(bundle['CFBundleIdentifier']), 'Missing PosterBoard bundle identifier')
+   summary = dict(os_build=volume.BUILD, overlay=overlay)
+   (out/'myron-wallpaper-assets.json').write_text(json.dumps(summary,indent=2)+'\n')
   print('PASS default OS wallpaper resource index')
   return
  source=Ipsw(SimpleNamespace(board=config,out_root=work),config['ipsw']['url'])

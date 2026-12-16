@@ -9,6 +9,28 @@ def patch(text, replace):
     text = replace(text, 'extern "C" {volatile uint32_t native_adreno_pool_stats[8];}',
         'extern "C" {volatile uint32_t native_adreno_pool_stats[8];\n'
         'volatile uint32_t myron_gpu_overflow_stats[4];} // bytes, peak bytes, grants, refusals')
+    # Fit the original fileset's __DATA interval without losing client slots.
+    # A 64-bit pair per entry costs another 224 KiB on arm64e.
+    text = replace(text, 'struct PoolExtent {size_t offset,bytes;};',
+                   '''// The pool contains at most 320 MiB. Only offsets and lengths relative to
+// its base are compact; VM addresses, physical addresses and sizes stay wide.
+struct PoolExtent {uint32_t offset,bytes;};
+static_assert(sizeof(PoolExtent)==8,"prelink extent footprint");
+static_assert(MyronLargePoolMiB<4096u,"pool offsets must fit in uint32_t");''')
+    text = replace(text, '    if(!bytes || (bytes&4095) || !outputWidth(bits))return kIOReturnBadArgument;',
+                   '''    if(!bytes || bytes>(size_t(MyronLargePoolMiB)<<20) || (bytes&4095) || !outputWidth(bits))
+        return kIOReturnBadArgument;''')
+    text = replace(text, '    pool.free[0]={0,bytes};pool.count=1;',
+                   '''    pool.free[0]={0,static_cast<uint32_t>(bytes)};pool.count=1;''')
+    text = replace(text, '    pool.free[best].offset+=bytes;pool.free[best].bytes-=bytes;',
+                   '''    // Best fit already established bytes <= extent.bytes.
+    const uint32_t take=static_cast<uint32_t>(bytes);
+    pool.free[best].offset+=take;pool.free[best].bytes-=take;''')
+    text = replace(text, 'void poolGive(size_t offset,size_t bytes) {',
+                   '''void poolGive(size_t offset,size_t bytes) {
+    if(!bytes || offset>pool.bytes || bytes>pool.bytes-offset || bytes>pool.used)return;''')
+    text = replace(text, '    pool.free[at]={offset,bytes};++pool.count;',
+                   '''    pool.free[at]={static_cast<uint32_t>(offset),static_cast<uint32_t>(bytes)};++pool.count;''')
     # If the large profile cannot obtain 320 contiguous MiB, try the
     # established 256 MiB first rather than immediately dropping to 160.
     text = replace(text, 'IOReturn NativeAdrenoMemory::reservePool(unsigned bits,size_t bytes)',

@@ -72,11 +72,14 @@ def main():
 #include <cstdint>
 #include <cstdio>
 class IOBufferMemoryDescriptor;
+enum : unsigned {MyronLargePoolMiB=320};
 volatile uint32_t native_adreno_pool_stats[8];
 ''' + block + '''
 int main() {
     constexpr unsigned n=28672;
     size_t offsets[n];
+    static_assert(sizeof(pool.free)==229384, "keep the kernel free list below 225 KiB");
+    pool.bytes=n*4096;
     pool.free[0]={0,n*4096}; pool.count=1;
     for(unsigned i=0;i<n;++i)assert(poolTake(4096,&offsets[i]));
     assert(!pool.count && pool.used==n*4096);
@@ -85,7 +88,21 @@ int main() {
     for(unsigned i=1;i<n;i+=2)poolGive(offsets[i],4096);
     assert(pool.count==1 && !pool.used && pool.free[0].bytes==n*4096);
     size_t all=1;assert(poolTake(n*4096,&all) && !all);
-    puts("PASS: 28672 fragmented BO extents coalesce without lost memory");
+    // Exercise the far end of the largest board profile, with invalid
+    // releases above 4 GiB to catch truncation before range checks.
+    constexpr uint32_t top=320u<<20;
+    pool=Pool{};pool.bytes=top;pool.free[0]={0,top};pool.count=1;
+    size_t first=99,last=99;
+    assert(!poolTake(SIZE_MAX,&first) && first==99);
+    assert(poolTake(top-4096,&first) && first==0);
+    assert(poolTake(4096,&last) && last==top-4096);
+    poolGive(size_t(1)<<32,4096);
+    poolGive(last,SIZE_MAX);
+    poolGive(last,8192);
+    assert(!pool.count && pool.used==top);
+    poolGive(last,4096);poolGive(first,top-4096);
+    assert(pool.count==1 && pool.free[0].bytes==top && !pool.used);
+    puts("PASS: 28672 fragmented BO extents coalesce without lost memory; 229384 bytes, 320 MiB range checked");
 }
 ''')
         exe = root/'pool'

@@ -199,6 +199,9 @@ int main(){
  CHECK(m.release()==kIOReturnBusy && myron_gpu_overflow_stats[0]==16384);
  discardFixtureAfterQuarantine();myron_gpu_overflow_stats[0]=0;
  reset();
+ CHECK(NativeAdrenoMemory::reservePool(40,320*mib+4096)==kIOReturnBadArgument);
+ CHECK(NativeAdrenoMemory::reservePool(40,UINT64_C(1)<<32)==kIOReturnBadArgument);
+ CHECK(!fixture.created && !NativeAdrenoMemory::poolBytes());
  fixture.contiguous_limit=256*mib;
  CHECK(NativeAdrenoMemory::reservePool(40,320*mib)==kIOReturnSuccess);
  CHECK(NativeAdrenoMemory::poolBytes()==256*mib && fixture.created==1);

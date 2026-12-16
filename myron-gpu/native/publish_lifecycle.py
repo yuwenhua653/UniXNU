@@ -111,10 +111,83 @@ def patch(text, replace):
     text = replace(text, '''    if(refusal) {
         connection->release();''', '''    if(refusal) {
         discard();''')
+    text = patch_renderers(text, replace)
     text = patch_status(text, replace)
     text = patch_views(text, replace)
     text = patch_single_range(text, replace)
     return patch_poll(text, replace)
+
+
+def patch_renderers(text, replace):
+    # Reserve accounting rows, never GPU windows. The first eight process
+    # names previously filled the table before most extensions launched,
+    # losing both their diagnostics and the backend's per-name open limit.
+    text = replace(text, '''/* The client log row of name (created for the first eight names); null when the table is full. Under g.lock. */
+static NativeAdrenoClientRecord *clientRecord(const char *name)
+{
+    for(auto &record:native_adreno_client_log) {
+        if(!record.name[0]) {strlcpy(record.name,name,sizeof record.name);record.slot=0xff;return &record;}
+        if(!strncmp(record.name,name,sizeof record.name))return &record;
+    }
+    return nullptr;
+}''', '''// Renderer accounting (all accesses under g.lock).
+static int myron_renderer(const char *name) {
+    static const char *const names[]={
+        "MercuryPosterExtension","AegirPoster","CollectionsPoster",
+        "GradientPosterExtension","PhotosPosterProvider","SBRendererService"
+    };
+    static_assert(sizeof(names)/sizeof(names[0])==MyronRendererCount,"renderer count");
+    // Both callers read proc_selfname into a zero-terminated char[20].
+    for(unsigned i=0;i<MyronRendererCount;++i)
+        if(!strncmp(name,names[i],19))return int(i);
+    return -1;
+}
+static NativeAdrenoClientRecord *clientRecord(const char *name)
+{
+    int id=myron_renderer(name);
+    const unsigned first=id<0?0:MyronGeneralCount+unsigned(id);
+    const unsigned end=id<0?MyronGeneralCount:first+1;
+    for(unsigned i=first;i<end;++i) {
+        auto &record=native_adreno_client_log[i];
+        if(!record.name[0]) {strlcpy(record.name,name,sizeof record.name);record.slot=0xff;return &record;}
+        if(!strncmp(record.name,name,sizeof record.name))return &record;
+    }
+    return nullptr;
+}
+// Only a transient lack of auxiliary windows warrants a single recheck.
+// No wait with the submission gate held. Never take the primary window.
+static unsigned myron_pick_slot(bool kernel,const char *name,int id) {
+    if(kernel)return g.kernel_client?unsigned(NativeAdrenoMaxClients):0u;
+    if(!strncmp(name,"backboardd",20) && !g.slots[0])return 0;
+    for(unsigned pass=0;;++pass) {
+        for(unsigned i=1;i<NativeAdrenoMaxClients;++i)if(!g.slots[i])return i;
+        if(id<0 || pass)break;
+        ++myron_mounts[id].retry;
+        IOLockUnlock(g.lock);
+        IOSleep(2);
+        IOLockLock(g.lock);
+    }
+    if(id>=0)++myron_mounts[id].full;
+    return NativeAdrenoMaxClients;
+}
+// End renderer accounting''')
+    text = replace(text, '''    /* The render server takes slot 0 (the large window) when free; every other process, or a second render-server connection, the next free one. */
+    unsigned slot=NativeAdrenoMaxClients;
+    if(kernel)slot=g.kernel_client?NativeAdrenoMaxClients:0;
+    else {
+        if(!strncmp(name_,"backboardd",sizeof name_) && !g.slots[0])slot=0;
+        for(unsigned i=1;slot==NativeAdrenoMaxClients && i<NativeAdrenoMaxClients;++i)if(!g.slots[i])slot=i;
+    }''',
+                   '''    const int renderer=kernel?-1:myron_renderer(name_);
+    const unsigned slot=myron_pick_slot(kernel,name_,renderer);
+    // Count final outcomes separately from transient retries.''')
+    text = replace(text, '    if(opened!=kIOReturnSuccess) {native_adreno_mount_fail[0]',
+                   '''    if(renderer>=0 && slot<NativeAdrenoMaxClients && opened!=kIOReturnSuccess)++myron_mounts[renderer].core;
+    if(opened!=kIOReturnSuccess) {native_adreno_mount_fail[0]''')
+    text = replace(text, '            native_adreno_mount_fail[0]=3;',
+                   '''            if(renderer>=0)++myron_mounts[renderer].scope;
+            native_adreno_mount_fail[0]=3;''')
+    return text
 
 
 def patch_status(text, replace):
@@ -148,9 +221,11 @@ def patch_views(text, replace):
     # of a descriptor and finally IOKit's createMappingInTask. We only see
     # the first two. A cache hit can be a lookup for an unmap, not a new map.
     text = replace(text, 'struct NativeAdrenoClientRecord native_adreno_client_log[8];',
-                   '''struct NativeAdrenoClientRecord native_adreno_client_log[8];
+                   '''static constexpr unsigned MyronGeneralCount=8, MyronRendererCount=6;
+struct NativeAdrenoClientRecord native_adreno_client_log[MyronGeneralCount+MyronRendererCount];
+static struct MyronMountStats {unsigned retry,full,core,scope;} myron_mounts[MyronRendererCount];
 struct MyronViewStats {uint32_t cpu,created,reused,failed,last,bytes,spans,ms;uint8_t query,info;};
-static MyronViewStats myron_gpu_view_log[8];
+static MyronViewStats myron_gpu_view_log[MyronGeneralCount+MyronRendererCount];
 static uint32_t myron_gpu_failure_ms[4],myron_gpu_short_polls[2];''')
     text = replace(text, '    char name_[20]{};', '''    char name_[20]{};
     MyronViewStats *view_stats_=nullptr;  // same lifetime as the static owner row, under g.lock''')

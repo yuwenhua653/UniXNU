@@ -60,7 +60,10 @@ extern "C" void myron_gpu_publish_metal(void)
        // Existing UniXNU service-scoped access facility, already in this kernel.
        // Only these render clients gain access to this device; no global grant.
        !service->setProperty("NativeSandboxGrantProcess",
-           "backboardd,iconservicesagent,WidgetRenderer_Default,PosterBoard")) {
+           "backboardd,iconservicesagent,WidgetRenderer_Default,PosterBoard,"
+           // Wallpaper providers and the scene renderer are separate Metal clients.
+           "MercuryPosterExtension,AegirPoster,CollectionsPoster,"
+           "GradientPosterExtension,PhotosPosterProvider,SBRendererService")) {
         service->release();myron_metal_status=kIOReturnNoMemory;return;
     }
     if(!provider || !service->attach(provider)) {

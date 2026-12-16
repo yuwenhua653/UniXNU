@@ -40,8 +40,23 @@ struct IOService {
  bool init(){return scenario!=10;}
  bool setProperty(const char *k,const char *v){
   ++properties;const char *keys[]={"MetalPluginName","MetalPluginClassName","NativeSandboxGrantProcess"};
-  const char *values[]={"NativeAdrenoMetal","NativeAdrenoMetalDevice","backboardd,iconservicesagent,WidgetRenderer_Default,PosterBoard"};
+  const char *values[]={"NativeAdrenoMetal","NativeAdrenoMetalDevice","backboardd,iconservicesagent,WidgetRenderer_Default,PosterBoard,MercuryPosterExtension,AegirPoster,CollectionsPoster,GradientPosterExtension,PhotosPosterProvider,SBRendererService"};
   assert(properties<=3 && !strcmp(k,keys[properties-1]) && !strcmp(v,values[properties-1]));
+  if(properties==3) {
+   // The service matches a maximum of 16 bytes of each process name.
+   const char *p=v;
+   for(int i=0;i<10;++i) {
+    const char *end=strchr(p,',');
+    assert((end!=nullptr)==(i<9));
+    size_t n=end?size_t(end-p):strlen(p);
+    assert(n && !memchr(p,'*',n));
+    for(const char *q=v;q!=p;q=strchr(q,',')+1) {
+     size_t m=size_t(strchr(q,',')-q);
+     assert((m<16?m:16)!=(n<16?n:16) || strncmp(q,p,n<16?n:16));
+    }
+    if(end)p=end+1;
+   }
+  }
   return !((scenario==11 && properties==1)||(scenario==12 && properties==2)||(scenario==17 && properties==3));
  }
  void release(){++releases;assert(!attached);}

@@ -115,19 +115,25 @@ def apply_swap_activity(board,replace):
             'static uint32_t pendingPolls, lockMissPolls, otherPolls;\n'
             'static uint32_t darkFrames, darkReturns, blankReturns, lateCopies, maxAgeUs;\n'
             'static uint32_t lastDarkMs, lastBlankMs, maxAgeAtMs;\n'
+            'static uint32_t firstLitMs, presentN[2], slow50[2], darkUs, blankUs;\n'
             'extern volatile uint32_t native_legacy_direct[14];')
     replace(p,'    for(unsigned i=0;i<sizeof(firstOpens)',r"""    if(used<cap-1) {
         n=snprintf(out+used,cap-used,
             "display_frames dark_grid=%u dark_return=%u blank_return=%u age_ge_17ms=%u max_age_us=%u fence_ge_8ms=%u max_fence_us=%u"
             " dark_ms=%u blank_ms=%u max_age_at_ms=%u\n"
-            "display_poll_reason pending=%u lock_miss=%u unknown=%u\n",
+            "display_poll_reason pending=%u lock_miss=%u unknown=%u\n"
+            "display_lag first_lit_ms=%u n60=%u slow50_60=%u n_after=%u slow50_after=%u dark_us=%u blank_us=%u\n",
             __atomic_load_n(&darkFrames,__ATOMIC_RELAXED),__atomic_load_n(&darkReturns,__ATOMIC_RELAXED),
             __atomic_load_n(&blankReturns,__ATOMIC_RELAXED),__atomic_load_n(&lateCopies,__ATOMIC_RELAXED),
             __atomic_load_n(&maxAgeUs,__ATOMIC_RELAXED),native_legacy_direct[13],native_legacy_direct[11],
             __atomic_load_n(&lastDarkMs,__ATOMIC_RELAXED),__atomic_load_n(&lastBlankMs,__ATOMIC_RELAXED),
             __atomic_load_n(&maxAgeAtMs,__ATOMIC_RELAXED),
             __atomic_load_n(&pendingPolls,__ATOMIC_RELAXED),__atomic_load_n(&lockMissPolls,__ATOMIC_RELAXED),
-            __atomic_load_n(&otherPolls,__ATOMIC_RELAXED));
+            __atomic_load_n(&otherPolls,__ATOMIC_RELAXED),
+            __atomic_load_n(&firstLitMs,__ATOMIC_RELAXED),
+            __atomic_load_n(&presentN[0],__ATOMIC_RELAXED),__atomic_load_n(&slow50[0],__ATOMIC_RELAXED),
+            __atomic_load_n(&presentN[1],__ATOMIC_RELAXED),__atomic_load_n(&slow50[1],__ATOMIC_RELAXED),
+            __atomic_load_n(&darkUs,__ATOMIC_RELAXED),__atomic_load_n(&blankUs,__ATOMIC_RELAXED));
         if(n>0)used+=(size_t)n<cap-used?(size_t)n:cap-used-1;
     }
     for(unsigned i=0;i<sizeof(firstOpens)""")
@@ -136,7 +142,19 @@ def apply_swap_activity(board,replace):
 // 0 explicit blank, 1 unmeasured format, 2 dark half grid, 3 lit half grid.
 extern "C" void myron_display_frame(unsigned kind,uint64_t now,uint64_t age) {
     static unsigned previous=1, pending=1;
-    static uint64_t start;
+    static uint64_t start,firstLit;
+    static bool seenLit;
+    // Anchor the first minute to the first measured lit grid. A zero age
+    // can mean there was no validation timestamp, so omit it in both windows.
+    if(!seenLit && kind==3) {
+        firstLit=now;seenLit=true;
+        __atomic_store_n(&firstLitMs,static_cast<uint32_t>(now/1000),__ATOMIC_RELAXED);
+    }
+    if(seenLit && now>=firstLit && kind!=0 && age!=0) {
+        const unsigned w=now-firstLit>=60000000ULL?1U:0U;
+        __atomic_fetch_add(&presentN[w],1U,__ATOMIC_RELAXED);
+        if(age>=50000)__atomic_fetch_add(&slow50[w],1U,__ATOMIC_RELAXED);
+    }
     if(age>=17000)__atomic_fetch_add(&lateCopies,1,__ATOMIC_RELAXED);
     if(age>__atomic_load_n(&maxAgeUs,__ATOMIC_RELAXED)) {
         __atomic_store_n(&maxAgeAtMs,static_cast<uint32_t>(now/1000),__ATOMIC_RELAXED);
@@ -148,6 +166,7 @@ extern "C" void myron_display_frame(unsigned kind,uint64_t now,uint64_t age) {
         else if(pending==2 && kind==0)pending=0;
     } else {
         if(kind==3 && pending!=1 && now>=start && now-start<=100000) {
+            __atomic_store_n(pending==0?&blankUs:&darkUs,static_cast<uint32_t>(now-start),__ATOMIC_RELAXED);
             __atomic_store_n(pending==0?&lastBlankMs:&lastDarkMs,static_cast<uint32_t>(start/1000),__ATOMIC_RELAXED);
             __atomic_fetch_add(pending==0?&blankReturns:&darkReturns,1,__ATOMIC_RELAXED);
         }

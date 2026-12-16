@@ -121,6 +121,9 @@ int main(){
  assert(strstr(text,"display_frames dark_grid=4 dark_return=1 blank_return=1 age_ge_17ms=2"));
  assert(strstr(text,"dark_ms=1 blank_ms=215 max_age_at_ms=243\n"));
  assert(strstr(text,"display_poll_reason pending=1 lock_miss=2 unknown=1\n"));
+ assert(strstr(text,"display_lag first_lit_ms=0 n60=5 slow50_60=1 n_after=0 slow50_after=0 dark_us=100000 blank_us=2000\n"));
+ myron_display_frame(3,60000099,49999);myron_display_frame(3,60000100,50000);
+ assert(presentN[0]==6 && slow50[0]==1 && presentN[1]==1 && slow50[1]==1);
  assert(strstr(text,"display_not_ready sites=1/1/1/1/1/1/1 handoff=0"));
  inIRQ=true;assert(!native_legacy_prepare_scanout()&&handoffObservation==1&&!prepares);
  inIRQ=false;interrupts=false;

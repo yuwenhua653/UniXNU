@@ -33,6 +33,7 @@ extern "C" void myron_gpu_runtime(MyronGpuRuntime *p){
  for(auto &m:p->methods)for(auto &v:m)v=UINT32_MAX;
  for(auto &v:p->waits)v=UINT64_MAX;
  memset(p->short_polls,0xff,sizeof p->short_polls);
+ memset(p->renderers,0xff,sizeof p->renderers);
  memset(p->views,0xff,sizeof p->views);memset(p->failure_ms,0xff,sizeof p->failure_ms);
  memset(p->owners,0xff,sizeof p->owners);memset(p->failures,0xff,sizeof p->failures);
  for(auto &v:p->overflow)v=UINT32_MAX;
@@ -59,9 +60,10 @@ int main(){
  }
  size_t n=myron_gpu_snapshot(text,6144);assert(n<6143);
  assert(strstr(text,"gpu_live valid=1 opens=2 calls=30")&&strstr(text,"submitted=19 retired=18"));
- assert(strstr(text,"gpu_method id=19")&&strstr(text,"gpu_client slot=4")&&strstr(text,"max_us=18446744073709551615"));
+ assert(strstr(text,"gpu_method id=19 4294967295/4294967295/ffffffff/4294967295\n")&&strstr(text,"gpu_client slot=4")&&strstr(text,"max_us=18446744073709551615"));
  assert(strstr(text,"gpu_overflow")&&strstr(text,"gpu_owner")&&strstr(text,"gpu_failure"));
- assert(strstr(text,"qi=255/255 cpu="));
+ assert(strstr(text,"gpu_poster mercury open=255/255 retry=255 full=255 init=255/255 qi=255/255 cpu=255\n"));
+ assert(strstr(text,"gpu_poster scene") && strstr(text,"qi=255/255 cpu="));
  assert(strstr(text,"views=4294967295")&&strstr(text,"vlast=ffffffff")&&strstr(text,"vms=4294967295\n"));
  assert(strstr(text," ms=4294967295\n"));
  assert(strstr(text,"early=4294967295 early_done=4294967295"));

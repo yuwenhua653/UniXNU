@@ -28,9 +28,18 @@ extern "C" void myron_gpu_runtime(MyronGpuRuntime *out)
         out->methods[i][j]=__atomic_load_n(&native_adreno_method_stats[i][j],__ATOMIC_RELAXED);
     for(unsigned i=0;i<4;++i)out->waits[i]=__atomic_load_n(&native_adreno_wait_outer[i],__ATOMIC_RELAXED);
     for(unsigned i=0;i<4;++i)out->overflow[i]=__atomic_load_n(&myron_gpu_overflow_stats[i],__ATOMIC_RELAXED);
-    static_assert(sizeof(out->owners)==sizeof(native_adreno_client_log),"client diagnostic layout");
+    static_assert(sizeof(out->owners)==MyronGeneralCount*sizeof(native_adreno_client_log[0]),"client diagnostic layout");
     static_assert(sizeof(out->failures)==sizeof(native_adreno_client_text),"failure diagnostic layout");
-    static_assert(sizeof(out->views)==sizeof(myron_gpu_view_log),"view diagnostic layout");
+    static_assert(sizeof(out->views)==MyronGeneralCount*sizeof(myron_gpu_view_log[0]),"view diagnostic layout");
+    static_assert(sizeof(out->renderers)/sizeof(out->renderers[0])==MyronRendererCount,"renderer layout");
+    auto narrow=[](unsigned n){return uint8_t(n>255?255:n);};
+    for(unsigned i=0;i<MyronRendererCount;++i) {
+        const auto &c=native_adreno_client_log[MyronGeneralCount+i];
+        const auto &v=myron_gpu_view_log[MyronGeneralCount+i];
+        const auto &m=myron_mounts[i];
+        out->renderers[i]={narrow(c.opens),narrow(c.refused),narrow(m.retry),narrow(m.full),
+                           narrow(m.core),narrow(m.scope),v.query,v.info,narrow(v.cpu)};
+    }
     memcpy(out->views,myron_gpu_view_log,sizeof(out->views));
     for(unsigned i=0;i<2;++i)out->short_polls[i]=__atomic_load_n(&myron_gpu_short_polls[i],__ATOMIC_RELAXED);
     memcpy(out->owners,native_adreno_client_log,sizeof(out->owners));

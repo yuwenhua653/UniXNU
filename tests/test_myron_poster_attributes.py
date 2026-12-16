@@ -629,6 +629,44 @@ int main(void) {
  assert(strstr(out,"poster_art kind=backing_floating_caml readers=0x20 png_mask=0x0\n"));
  assert(!strstr(out,"myron-") && !strstr(out,"01ab23") && !strstr(out,".png") &&
         !strstr(out,"Mercury") && !strstr(out,"/Library"));
+ // An installed default is independent of the actual surface producer.
+ memset(poster_io,0,sizeof(poster_io));
+ memset(poster_art_reads,0,sizeof(poster_art_reads));
+ mount.f_mntonname="/";
+ struct vnode alt={VREG,"main.caml",STOCK_CATALOG "/Wallpapers/9999.wallpaper/Other.ca/main.caml",&mount};
+ strcpy(proc.p_name,"SBRendererServiceX");
+ myron_observe_poster_io(&proc,&alt,NULL,0,0,0,0);
+ assert(!poster_io[PosterOtherCaml][0].ok);
+ strcpy(proc.p_name,"SBRendererService");
+ myron_observe_poster_io(&proc,&alt,NULL,0,0,0,0);
+ assert(poster_io[PosterOtherCaml][0].ok==1 && poster_art_reads[PosterOtherCaml]==64u);
+ assert(poster_art_kind(STOCK_CATALOG "/Wallpapers/9999.wallpaper/Other.ca/sub","main.caml")==-1);
+ mount.f_mntonname="/private/var";
+ #define EXT_ROOT BASE "42/Extensions/"
+ struct vnode mercuryDir={VDIR,"3",EXT_ROOT "com.apple.MercuryPoster/configurations/demo/versions/3",&mount};
+ #define SNAP_LOCK "RuntimeSnapshot-synthetic-lock.atx"
+ #define SNAP_HOME "RuntimeSnapshot-synthetic-home.atx"
+ struct componentname snap={SNAP_LOCK "+tail",sizeof(SNAP_LOCK)-1,ISLASTCN};
+ strcpy(proc.p_name,"MercuryPosterExtension");
+ myron_observe_poster_io(&proc,&mercuryDir,&snap,1,0,0,EACCES);
+ assert(!poster_art_reads[PosterMercuryLock] && poster_io[PosterMercuryLock][1].failed==1);
+ myron_observe_poster_io(&proc,&mercuryDir,&snap,1,0,0,0);
+ assert(poster_art_reads[PosterMercuryLock]==8u && !poster_art_reads[PosterMercuryHome]);
+ snap.cn_nameptr=SNAP_HOME;snap.cn_namelen=sizeof(SNAP_HOME)-1;
+ myron_observe_poster_io(&proc,&mercuryDir,&snap,1,0,0,0);
+ assert(poster_art_reads[PosterMercuryHome]==8u);
+ assert(poster_extension_kind("/var/mobile/Media/DCIM",SNAP_HOME)==-1);
+ assert(poster_extension_kind(EXT_ROOT "com.apple.MercuryPosterX/versions/3",SNAP_HOME)==-1);
+ assert(poster_extension_kind(mercuryDir.path,"RuntimeSnapshot--home.atx")==-1);
+ struct vnode custom={VREG,"main.caml",EXT_ROOT "com.apple.WallpaperKit.CollectionsPoster/demo/wallpaper.ca/main.caml",&mount};
+ strcpy(proc.p_name,"CollectionsPoster");
+ myron_observe_poster_io(&proc,&custom,NULL,0,0,0,0);
+ assert(poster_art_reads[PosterCollectionsCaml]==32u);
+ n=0;myron_log_poster_io(out,sizeof(out),&n);
+ assert(strstr(out,"poster_art kind=other_caml readers=0x40 png_mask=0x0\n"));
+ assert(strstr(out,"poster_art kind=mercury_lock readers=0x8 png_mask=0x0\n"));
+ assert(strstr(out,"poster_art kind=mercury_home readers=0x8 png_mask=0x0\n"));
+ assert(!strstr(out,"Other.ca") && !strstr(out,"synthetic") && !strstr(out,"SBRenderer") && !strstr(out,"/Library"));
  return 0;
 }
 ''')

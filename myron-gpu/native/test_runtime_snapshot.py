@@ -14,6 +14,7 @@ start=source.index('struct NativeAdrenoMetalDiag {')
 diag=source[start:source.index('} native_adreno_metal_diag;',start)+len('} native_adreno_metal_diag;')]
 start=source.index('struct NativeAdrenoClientRecord {')
 records=source[start:source.index('/* Why the latest mount',start)]
+helpers=source[source.index('// Renderer accounting'):source.index('// End renderer accounting')]
 stream=source[source.index('/* Myron per-process stream */'):source.index('/* End Myron per-process stream */')]
 fixture='''#include <cstdint>
 #include <cassert>
@@ -22,15 +23,19 @@ bool busy=false,locked=false;
 struct Ring {uint32_t lastSubmitted(){assert(locked);return 9;} uint32_t completedFence(){assert(locked);return 8;} bool poisoned(){return true;}} ring;
 const char *user="backboardd";
 enum {kIOReturnUnsupported=1};
-void copyText(char *p,const char *s,size_t n){assert(strlen(s)<n);memcpy(p,s,strlen(s)+1);}
+void copyText(char *p,const char *s,size_t n){assert(n);size_t k=strlen(s);if(k>=n)k=n-1;memcpy(p,s,k);p[k]=0;}
 void proc_selfname(char *p,size_t n){copyText(p,user,n);}
 #define strlcpy copyText
 uint64_t stamp=10000;
 struct {struct Clock {void *cookie=nullptr;uint64_t (*now_us)(void*)=[](void*){return stamp;};} clock;
- void *lock=(void*)1;Ring *ring=&::ring;} g;
+ void *lock=(void*)1;Ring *ring=&::ring;bool kernel_client=false,slots[4]={};} g;
+enum : unsigned {NativeAdrenoMaxClients=4};
+unsigned sleeps;bool free_one;
+void IOLockLock(void*){assert(!locked);locked=true;}
+void IOSleep(unsigned n){assert(n==2 && !locked);++sleeps;if(free_one)g.slots[2]=false;}
 bool IOLockTryLock(void*){if(busy)return false;locked=true;return true;}
 void IOLockUnlock(void*){assert(locked);locked=false;}
-'''+diag+records+'''
+'''+diag+records+helpers+'''
 extern "C" {
 volatile uint32_t myron_gpu_overflow_stats[4];
 volatile uint32_t native_adreno_pool_stats[8],native_adreno_client_stats[5][6],native_adreno_method_stats[20][4];
@@ -58,6 +63,30 @@ int main(){
  assert(out.views[7].query==2&&out.views[7].info==1);
  assert(out.views[7].cpu==10&&out.views[7].created==9&&out.views[7].reused==8&&out.views[7].failed==1);
  assert(out.views[7].bytes==4096&&out.views[7].ms==888&&out.failure_ms[3]==890);
+ // All general rows occupied: renderers retain distinct records, and
+ // spare diagnostic rows never change hardware capacity.
+ IOLockLock(g.lock);
+ for(unsigned i=0;i<7;++i)native_adreno_client_log[i].name[0]='0'+i;
+ assert(!clientRecord("Unrelated") && myron_renderer("AegirPosterX")==-1);
+ const char *names[]={"MercuryPosterExtens","AegirPoster","CollectionsPoster",
+                     "GradientPosterExten","PhotosPosterProvide","SBRendererService"};
+ for(unsigned i=0;i<6;++i)assert(clientRecord(names[i])==&native_adreno_client_log[8+i]);
+ assert(myron_pick_slot(true,"kernel", -1)==0 && myron_pick_slot(false,"backboardd",-1)==0);
+ assert(myron_pick_slot(false,names[0],0)==1 && !sleeps);
+ g.slots[1]=g.slots[2]=g.slots[3]=true;
+ assert(myron_pick_slot(false,"Other",-1)==4 && !sleeps);
+ assert(myron_pick_slot(false,names[0],0)==4 && sleeps==1 && locked);
+ free_one=true;
+ assert(myron_pick_slot(false,names[1],1)==2 && sleeps==2 && locked);
+ clientRecord(names[0])->refused=300;clientRecord(names[1])->opens=2;
+ myron_gpu_view_log[9].info=1;myron_gpu_view_log[9].cpu=1000;
+ myron_mounts[5].scope=3;myron_mounts[5].core=1;
+ IOLockUnlock(g.lock);
+ myron_gpu_runtime(&out);
+ assert(out.renderers[0].refused==255 && out.renderers[0].full==1 && out.renderers[0].retry==1);
+ assert(out.renderers[1].retry==1 && !out.renderers[1].full && out.renderers[1].opens==2);
+ assert(out.renderers[1].info==1 && out.renderers[1].cpu==255 && !out.renderers[0].info);
+ assert(out.renderers[5].scope==3 && out.renderers[5].core==1);
  user="iconservicesagent";emit(0x7fff);emit(0x7041);
  stamp=22000;user="chronod";emit(0x7fff);emit(0x7042);
  user="iconservicesagent";emit(0x7043);
@@ -76,7 +105,7 @@ int main(){
  myron_report_busy=0;
  busy=true;myron_gpu_runtime(&out);assert(!out.available&&!out.opens&&!out.submitted&&!locked);
  assert(!out.views[7].query&&!out.views[7].info);
- assert(!out.views[7].cpu&&!out.failure_ms[3]);
+ assert(!out.views[7].cpu&&!out.failure_ms[3]&&!out.renderers[0].retry);
  assert(!out.pool[3]&&!out.clients[4][2]&&!out.methods[19][1]&&!out.waits[3]);
  busy=false;g.ring=nullptr;myron_gpu_runtime(&out);assert(out.available&&!out.submitted&&!locked);
  g.lock=nullptr;myron_gpu_runtime(&out);assert(!out.available);

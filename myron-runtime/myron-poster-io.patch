@@ -39,7 +39,7 @@
  void boot_progress_user_pac(const struct boot_progress_user_pac_state *);
 --- a/bsd/vfs/kpi_vfs.c
 +++ b/bsd/vfs/kpi_vfs.c
-@@ -3563,6 +3563,136 @@
+@@ -3563,6 +3563,139 @@
   *		be returned by HFS from hfs_lookup, not including additional
   *		error code which may be propagated from underlying routines.
   */
@@ -67,7 +67,8 @@
 +	proc_t p = vfs_context_proc(ctx);
 +	if (!p) return;
 +	bool store = strcmp(p->p_name, "PosterBoard") == 0;
-+	if (!store && strcmp(p->p_name, "SpringBoard") && strcmp(p->p_name, "backboardd") &&
++	bool renderer = !strcmp(p->p_name, "SBRendererService");
++	if (!store && !renderer && strcmp(p->p_name, "SpringBoard") && strcmp(p->p_name, "backboardd") &&
 +	    !strnstr(p->p_name, "Poster", sizeof(p->p_name)) && strncmp(p->p_name, "Wallpaper", 9)) return;
 +	mount_t mp = vnode_mount(vp);
 +	if (!mp) return;
@@ -98,6 +99,8 @@
 +	/* Bindfs can forward an open to APFS. Only fixed animation leaves
 +	 * qualify on that path, excluding installation and lookup probes. */
 +	bool animation = candidate && operation <= 1 && ((size == 9 && !memcmp(name, "main.caml", 9)) ||
++	    (data && size > 25 && !memcmp(name, "RuntimeSnapshot-", 16) &&
++	     (!memcmp(name + size - 9, "-lock.atx", 9) || !memcmp(name + size - 9, "-home.atx", 9))) ||
 +	    (size == 12 && !memcmp(name, "myron-", 6) && !memcmp(name + 8, ".png", 4)));
 +	if (overlay || (data && !store)) candidate = animation;
 +	else if (!data) candidate = candidate && (animation ||
@@ -120,7 +123,7 @@
 +	}
 +	/* No process or file names leave the observer. Classify only the
 +	 * existing allowlist and keep reads distinct from failed opens. */
-+	unsigned reader = store ? 1u : !strcmp(p->p_name, "SpringBoard") ? 2u :
++	unsigned reader = store ? 1u : renderer ? 64u : !strcmp(p->p_name, "SpringBoard") ? 2u :
 +	    !strcmp(p->p_name, "backboardd") ? 4u : !strncmp(p->p_name, "MercuryPoster", 13) ? 8u :
 +	    !strncmp(p->p_name, "CollectionsPoster", 17) ? 32u : 16u;
 +	myron_poster_io_record(path, leaf, data && animation ? 2u : (unsigned)data, operation,
@@ -176,7 +179,7 @@
  errno_t
  VNOP_LOOKUP(vnode_t dvp, vnode_t *vpp, struct componentname *cnp, vfs_context_t ctx)
  {
-@@ -3576,6 +3706,9 @@
+@@ -3576,6 +3709,9 @@
  	a.a_context = ctx;
  
  	_err = (*dvp->v_op[vnop_lookup_desc.vdesc_offset])(&a);
@@ -186,7 +189,7 @@
  	if (_err == 0 && *vpp) {
  		DTRACE_FSINFO(lookup, vnode_t, *vpp);
  	}
-@@ -3633,6 +3766,12 @@
+@@ -3633,6 +3769,12 @@
  	}
  
  	_err = (*dvp->v_op[vnop_compound_open_desc.vdesc_offset])(&a);
@@ -199,7 +202,7 @@
  	if (want_create) {
  		if (_err == 0 && *vpp) {
  			DTRACE_FSINFO(compound_open, vnode_t, *vpp);
-@@ -3697,6 +3836,12 @@
+@@ -3697,6 +3839,12 @@
  	a.a_context = ctx;
  
  	_err = (*dvp->v_op[vnop_create_desc.vdesc_offset])(&a);
@@ -212,7 +215,7 @@
  	if (_err == 0 && *vpp) {
  		DTRACE_FSINFO(create, vnode_t, *vpp);
  	}
-@@ -3805,6 +3950,9 @@
+@@ -3805,6 +3953,9 @@
  	a.a_context = ctx;
  
  	_err = (*vp->v_op[vnop_open_desc.vdesc_offset])(&a);
@@ -222,7 +225,7 @@
  	DTRACE_FSINFO(open, vnode_t, vp);
  
  	return _err;
-@@ -3901,6 +4049,13 @@
+@@ -3901,6 +4052,13 @@
  	a.a_context = ctx;
  
  	_err = (*vp->v_op[vnop_getattr_desc.vdesc_offset])(&a);
@@ -236,7 +239,7 @@
  	DTRACE_FSINFO(getattr, vnode_t, vp);
  
  	return _err;
-@@ -3930,7 +4085,14 @@
+@@ -3930,7 +4088,14 @@
  	a.a_vap = vap;
  	a.a_context = ctx;
  
@@ -251,7 +254,7 @@
  	DTRACE_FSINFO(setattr, vnode_t, vp);
  
  #if CONFIG_APPLEDOUBLE
-@@ -5098,6 +5260,9 @@
+@@ -5098,6 +5263,9 @@
  	a.a_context = ctx;
  
  	_err = (*dvp->v_op[vnop_mkdir_desc.vdesc_offset])(&a);
@@ -261,7 +264,7 @@
  	if (_err == 0 && *vpp) {
  		DTRACE_FSINFO(mkdir, vnode_t, *vpp);
  	}
-@@ -5135,6 +5300,9 @@
+@@ -5135,6 +5303,9 @@
  	a.a_reserved = NULL;
  
  	_err = (*dvp->v_op[vnop_compound_mkdir_desc.vdesc_offset])(&a);

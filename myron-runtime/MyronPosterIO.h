@@ -10,7 +10,8 @@ enum { PosterStoreDb, PosterStoreSidecar, PosterStoreOther, PosterStoreDir,
        PosterCollectionsPhone, PosterCollectionsGeneric, PosterWallpapersPhone,
        PosterWallpapersGeneric, PosterBackgroundPng, PosterFloatingPng,
        PosterBackingBackgroundCaml, PosterBackingFloatingCaml,
-       PosterBackingBackgroundPng, PosterBackingFloatingPng, PosterIOKinds };
+       PosterBackingBackgroundPng, PosterBackingFloatingPng,
+       PosterOtherCaml, PosterMercuryLock, PosterMercuryHome, PosterCollectionsCaml, PosterIOKinds };
 // Upper and backing vnode opens may describe a single read. Never sum
 // them. Low bits mark clients with a successful open. Bits 16..26 cover
 // the two or eleven known PNG indices, independent of retries per image.
@@ -145,11 +146,30 @@ static int poster_art_kind(const char *parent,const char *leaf) {
     const char *rest=poster_after(end+1,"7565.iOS_17_Background-414w-896h@2x~iphone.ca");
     int floating=!rest;
     if (floating) rest=poster_after(end+1,"7565.iOS_17_Floating-414w-896h@2x~iphone.ca");
-    if (!rest) return -1;
+    if (!rest) {
+        const char *anim=end+1;
+        return !strcmp(leaf,"main.caml") && !strchr(anim,'/') &&
+            strlen(anim)>3 && poster_ends(anim,".ca") ? PosterOtherCaml : -1;
+    }
     if (!*rest && !strcmp(leaf,"main.caml")) return floating?PosterFloatingCaml:PosterBackgroundCaml;
     if (!*rest && poster_png_index(leaf,floating)>=0) return floating?PosterFloatingPng:PosterBackgroundPng;
     if (strcmp(rest,"/assets") || !(poster_ends(leaf,".HEIC") || poster_ends(leaf,".heic"))) return -1;
     return floating?PosterFloatingHeic:PosterBackgroundHeic;
+}
+
+// Only observe stock providers inside the versioned extension store.
+static int poster_extension_kind(const char *parent,const char *leaf) {
+    unsigned version=0;
+    const char *tail=poster_store_tail(parent,&version);
+    if (!tail || !version || !(tail=poster_after(tail,"/Extensions/"))) return -1;
+    if (poster_after(tail,"com.apple.MercuryPoster/") &&
+        poster_after(leaf,"RuntimeSnapshot-") && strlen(leaf)>25) {
+        if (poster_ends(leaf,"-lock.atx")) return PosterMercuryLock;
+        if (poster_ends(leaf,"-home.atx")) return PosterMercuryHome;
+    }
+    if (poster_after(tail,"com.apple.WallpaperKit.CollectionsPoster/") &&
+        poster_ends(tail,"/wallpaper.ca") && !strcmp(leaf,"main.caml")) return PosterCollectionsCaml;
+    return -1;
 }
 
 void myron_poster_io_record(const char *parent,const char *leaf,unsigned data,unsigned op,
@@ -161,6 +181,7 @@ void myron_poster_io_record(const char *parent,const char *leaf,unsigned data,un
     if (data==2) {
         if (op>1) return;
         kind=poster_backing_kind(parent,leaf);
+        if (kind<0) kind=poster_extension_kind(parent,leaf);
         if (kind<0) return;
     } else if (data) {
         int role=poster_role(parent,&version);
@@ -195,7 +216,7 @@ void myron_poster_io_record(const char *parent,const char *leaf,unsigned data,un
     if (!error) {
         if (op<=1 && ((kind>=PosterBackgroundCaml && kind<=PosterFloatingHeic) || kind>=PosterBackgroundPng)) {
             int index=poster_png_index(leaf,kind==PosterFloatingPng || kind==PosterBackingFloatingPng);
-            unsigned mask=(reader&63u) | (index>=0 ? 1u<<(16+index) : 0u);
+            unsigned mask=(reader&127u) | (index>=0 ? 1u<<(16+index) : 0u);
             __atomic_fetch_or(&poster_art_reads[kind],mask,__ATOMIC_RELAXED);
         }
         if (requested && kind<=PosterStoreSidecar && op>=1 && op<=3) {
@@ -223,7 +244,8 @@ static void myron_log_poster_io(char *out,size_t cap,size_t *at) {
                                      "stock_collections_phone","stock_collections_generic",
                                      "stock_wallpapers_phone","stock_wallpapers_generic",
                                      "background_png","floating_png","backing_background_caml","backing_floating_caml",
-                                     "backing_background_png","backing_floating_png"};
+                                     "backing_background_png","backing_floating_png",
+                                     "other_caml","mercury_lock","mercury_home","collections_caml"};
     _Static_assert(sizeof(kinds)/sizeof(kinds[0])==PosterIOKinds,"poster kind count");
     static const char *const ops[]={"open","compound_open","compound_create","create","set_protection","get_protection",
                                      "lookup","lookup_error","mkdir","mkdir_error"};
@@ -264,7 +286,7 @@ static void myron_log_poster_io(char *out,size_t cap,size_t *at) {
         unsigned mask=__atomic_load_n(&poster_art_reads[k],__ATOMIC_RELAXED);
         if (!mask) continue;
         char line[100];
-        snprintf(line,sizeof(line),"poster_art kind=%s readers=0x%x png_mask=0x%x\n",kinds[k],mask&63u,mask>>16);
+        snprintf(line,sizeof(line),"poster_art kind=%s readers=0x%x png_mask=0x%x\n",kinds[k],mask&127u,mask>>16);
         log_text(out,cap,at,line);
     }
     for (unsigned r=0;r<PosterRoles;++r) {

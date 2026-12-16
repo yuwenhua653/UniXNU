@@ -1013,14 +1013,33 @@ extern "C" size_t myron_gpu_snapshot(char *out, size_t cap) {
                 i,c[0],c[1],c[2],c[3],c[4],c[5]);
             if(n>0)used+=(size_t)n<cap-used?(size_t)n:cap-used-1;
         }
+        // Preserve room for every renderer and failure line in the 6 KiB
+        // snapshot. Dense method tables use calls/errors/status/us32.
+        unsigned activeMethods=0;
+        if(live.available)for(const auto &m:live.methods)if(m[0])++activeMethods;
         for(unsigned i=0;live.available && i<20 && used<cap-1;++i) {
             const uint32_t *m=live.methods[i];if(!m[0])continue;
-            n=snprintf(out+used,cap-used,"gpu_method id=%u calls=%u errors=%u status=%08x us32=%u\n",i,m[0],m[1],m[2],m[3]);
+            if(activeMethods>12)
+                n=snprintf(out+used,cap-used,"gpu_method id=%u %u/%u/%08x/%u\n",i,m[0],m[1],m[2],m[3]);
+            else
+                n=snprintf(out+used,cap-used,"gpu_method id=%u calls=%u errors=%u status=%08x us32=%u\n",i,m[0],m[1],m[2],m[3]);
             if(n>0)used+=(size_t)n<cap-used?(size_t)n:cap-used-1;
         }
         if(live.available && used<cap-1) {
             n=snprintf(out+used,cap-used,"gpu_overflow bytes=%u peak=%u grants=%u refused=%u limit=%u\n",
                 live.overflow[0],live.overflow[1],live.overflow[2],live.overflow[3],myron_gpu_shared_overflow_bytes(max_mem));
+            if(n>0)used+=(size_t)n<cap-used?(size_t)n:cap-used-1;
+        }
+        // Provider order and fields match MyronGpuRuntime::Renderer. Count a
+        // successful query separately from a provisional user client open.
+        const char *const providers[]={"mercury","aegir","collections","gradient","photos","scene"};
+        static_assert(sizeof(providers)/sizeof(providers[0])==sizeof(live.renderers)/sizeof(live.renderers[0]),"provider names");
+        for(unsigned i=0;live.available && i<sizeof(providers)/sizeof(providers[0]) && used<cap-1;++i) {
+            const auto &p=live.renderers[i];
+            if(!p.opens && !p.refused && !p.retry && !p.info)continue;
+            n=snprintf(out+used,cap-used,"gpu_poster %s open=%u/%u retry=%u full=%u init=%u/%u qi=%u/%u cpu=%u\n",
+                providers[i],unsigned(p.opens),unsigned(p.refused),unsigned(p.retry),unsigned(p.full),
+                unsigned(p.core),unsigned(p.scope),unsigned(p.query),unsigned(p.info),unsigned(p.cpu));
             if(n>0)used+=(size_t)n<cap-used?(size_t)n:cap-used-1;
         }
         for(unsigned i=0;live.available && i<8 && used<cap-1;++i) {

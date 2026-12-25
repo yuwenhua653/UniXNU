@@ -9,9 +9,9 @@ concurrency:
   cancel-in-progress: false
 jobs:
   helper:
-    if: github.event.head_commit.message == 'Build myron Data utilities'
-    runs-on: macos-26
-    timeout-minutes: 15
+    if: github.event.head_commit.message == 'Build myron Data utilities' || github.event.head_commit.message == 'Build myron Data utilities (Intel host)'
+    runs-on: ${{ github.event.head_commit.message == 'Build myron Data utilities (Intel host)' && 'macos-26-intel' || 'macos-26' }}
+    timeout-minutes: ${{ github.event.head_commit.message == 'Build myron Data utilities (Intel host)' && 30 || 15 }}
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
     steps:

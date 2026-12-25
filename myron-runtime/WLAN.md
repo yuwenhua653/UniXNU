@@ -34,8 +34,10 @@ A missing or incompatible set leaves the radio offline.
   classes and BSD en0 are only published after firmware readiness. Apple80211
   SET and GET requests use the BSD interface. The 24A446 event patch permits
   the exact 16 plus 540 byte association notification. The management switch
-  cancels outstanding work and gates the data path. Physical rail shutdown
-  and low-power suspend are unverified.
+  cancels outstanding work and gates the data path. The worker checks the
+  link again for each packet after copying it. The next teardown drains
+  queued packets. Frames already submitted cannot be recalled. Physical
+  rail shutdown and low-power suspend are unverified.
 - Each explicit join needs a new BSS selection and authorization, including
   repeated requests for the same SSID. The worker rechecks cancellation and
   the 30-second deadline after any rescan. An open connection can leave

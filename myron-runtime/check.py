@@ -23,6 +23,7 @@ for command in (
     [tests/'test_myron_wlan_apple.py', '--peach', wlan/'vendor/wcn7860'],
     [tests/'test_myron_wlan_retire.py', '--main', wlan/'myron_wifi.c'],
     [tests/'test_myron_wlan_worker.py', '--wlan', wlan],
+    [tests/'test_myron_wlan_data.py', '--peach', wlan/'vendor/wcn7860'],
     [tests/'test_myron_wlan_limits.py', '--main', wlan/'myron_wifi.c'],
     [tests/'test_myron_wlan_registration.py', '--src', wlan/'MyronWlanHost.cpp', '--cxx', a.cxx],
     [tests/'test_myron_wlan_state.py', '--main', wlan/'myron_wifi.c', '--peach', wlan/'vendor/wcn7860'],

@@ -172,6 +172,14 @@ int peach_net_init(void)
     src = once(src, 'if (!net_interface || !tx || !tx->authorized)', 'if (!tx || !tx->authorized || !myron_permit_data())')
     src = once(src, '        if (!err) trace_frame(0, net_frame, bytes);\n', '')
     src = once(src, '    trace_frame(1, packet, bytes);', '    if (!packet || !myron_permit_data()) return;')
+    # Power and rejoin requests run on ioctl threads. A check at batch entry
+    # does not cover the remaining frames or cancellation during an mbuf copy.
+    # Keep the lock out of firmware, BPF and ifnet callbacks. The worker's
+    # normal link teardown drains the pending packet and the rest of the queue.
+    tx = '        err = peach_tx_send(tx, net_frame, bytes, 0);'
+    src = once(src, tx, '        if (!myron_permit_data()) return 0;\n' + tx)
+    rx = '    bpf_tap_in(net_interface, DLT_EN10MB, m, header, 14);'
+    src = once(src, rx, '    if (!myron_permit_data()) { mbuf_freem(m); return; }\n' + rx)
     return src
 
 

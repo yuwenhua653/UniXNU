@@ -250,6 +250,30 @@ prelink=u/'kits/XnuPrelink'""")
     shutil.copyfile(here/'myron-poster-io.patch',patches/'myron-poster-io.patch')
     with (patches/'series').open('a') as series:
         series.write('myron-poster-io.patch\n')
+    # Both the native builder and the continuous firmware job reconstruct
+    # this source. Retry only remote transfers, never pin or snapshot checks.
+    fw = d/'prepare_firmware_source.py'
+    replace(fw, 'def prepare(out, cache=None):', '''def fetch_pinned(command):
+    import time
+    for attempt in range(3):
+        try:
+            args = command if attempt == 0 else ['git', '-c', 'http.version=HTTP/1.1', *command[1:]]
+            subprocess.run(args, check=True)
+            return
+        except subprocess.CalledProcessError:
+            if attempt == 2:
+                raise
+            print('Retrying the same pinned firmware source', flush=True)
+            time.sleep(3 * (attempt + 1))
+
+
+def prepare(out, cache=None):''')
+    for command in (
+            "['git', '-C', str(target), 'fetch', '--depth=1', 'origin', pin]",
+            "['git', '-C', str(base), 'submodule', 'update', '--init', '--depth=1', '--', rel]"):
+        replace(fw, 'subprocess.run(' + command + ', check=True)', 'fetch_pinned(' + command + ')')
+    command = "['git','-C',str(target),'fetch','--depth=1',url,pin]"
+    replace(fw, 'subprocess.run(' + command + ',check=True)', 'fetch_pinned(' + command + ')')
     from wlan_port import stage_board
     stage_board(d,u,replace)
 

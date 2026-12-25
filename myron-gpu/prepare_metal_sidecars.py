@@ -18,8 +18,8 @@ ORIGINAL_MODULES = (
 CONTRACT = json.loads(Path(__file__).with_name('metal-addon-contract.json').read_text())
 COMPONENT = CONTRACT['component']
 DATA_HELPER = {
-    'run': 46138629408,
-    'commit': '04e7cd30dfc27121a76da657e8a270df7cce3252',
+    'run': 51704090789,
+    'commit': 'd82e6b193b82cc1e51140b192eaa0caaa2ffe2b1',
     'artifact_sha256': CONTRACT['data_helper']['artifact_sha256'],
     'binary_sha256': 'f366e8b64c47e77948ee3b3ff9cd12b4e5946ebe4816095783051692294a0722',
     'cdhash': '3dd19ecadbfdcd0c62772e75ab5a304ae1e91cc3',

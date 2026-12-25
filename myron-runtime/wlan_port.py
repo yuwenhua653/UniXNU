@@ -306,10 +306,10 @@ audit['wlan_compatible'] = 'qcom,cnss-peach'
     replace(d / 'MyronStorageBoot.cpp', '            myron_gpu_start();',
             '            myron_gpu_start();\n            myron_wlan_start();')
     patches = d / 'patches/xnu'
-    event = 'myron-wifi-event.patch'
-    shutil.copyfile(HERE / event, patches / event)
     with (patches / 'series').open('a') as out:
-        out.write(event + '\n')
+        for patch in ('myron-wifi-event.patch', 'myron-4k-constant-pad.patch'):
+            shutil.copyfile(HERE / patch, patches / patch)
+            out.write(patch + '\n')
     replace(d / 'gpu/gpu_build.py', '    return objects, keep, report', '''
     import sys
     sys.path.insert(0, str(here/'wlan'))

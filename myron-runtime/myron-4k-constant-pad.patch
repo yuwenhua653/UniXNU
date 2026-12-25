@@ -1,0 +1,17 @@
+--- a/libsa/lastkerneldataconst.c
++++ b/libsa/lastkerneldataconst.c
+@@ -41,6 +41,14 @@
+ #if defined(__arm64__)
+ /* PAGE_SIZE on ARM64 is an expression derived from a non-const global variable */
++#if !defined(__ARM_16K_PG__) && (!defined(ARM_PGSHIFT) || ARM_PGSHIFT == 12) && \
++    (!defined(XNU_MONITOR) || !XNU_MONITOR) && (!defined(CONFIG_SPTM) || !CONFIG_SPTM)
++/* Myron BCM2837 uses a 4 KiB granule and a separate read-only __DATA_CONST.
++ * Keep one full page of padding. The anchor and padsize still describe this array. */
++_Static_assert(PAGE_MIN_SIZE == 4096, "unexpected Myron page size");
++#define PAD_SIZE        PAGE_MIN_SIZE
++#else
+ #define PAD_SIZE        PAGE_MAX_SIZE
++#endif
+ #else
+ #define PAD_SIZE        PAGE_SIZE
+ #endif

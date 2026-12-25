@@ -56,10 +56,10 @@ struct kev_msg {
 };
 static int kev_post_msg(struct kev_msg *msg);
 static void *net_interface = &now;
-static unsigned sets, gets, rejected, drops, drop_next;
+static unsigned ioctl_set_count, ioctl_get_count, rejected, drops, drop_next;
 void myron_wlan_ioctl(unsigned setter, int type, int err) {
     assert(!net_lock && !apple_lock);
-    if (setter) ++sets; else ++gets;
+    if (setter) ++ioctl_set_count; else ++ioctl_get_count;
     if (setter && type==19 && err==EPERM) ++rejected;
 }
 void myron_wlan_event_error(void) { ++drops; }
@@ -106,11 +106,11 @@ int main(void) {
     peach_net_status(&backend,PeachNetReady,0);
     denied=EPERM;
     assert(SET(19,power)==EPERM);
-    assert(rejected==1 && sets==2 && !gets);
+    assert(rejected==1 && ioctl_set_count==2 && !ioctl_get_count);
     denied=0;
     drop_next=1;
     assert(!SET(19,power) && !GET(19,power) && power[2]==1);
-    assert(sets==3 && gets==1 && drops==1);
+    assert(ioctl_set_count==3 && ioctl_get_count==1 && drops==1);
     AppleScanRequest scan={.version=1};
     assert(!SET(10,scan)); assert(!SET(86,scan));
     PeachNetRequest req;

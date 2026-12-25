@@ -103,17 +103,52 @@ int main(){
 }
 '''
 
+REPORT = r'''
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+static uint64_t wlanSample;
+'''
+REPORT_TEST = r'''
+int main() {
+    char buf[192];
+    myron_wlan_progress(104,-1,6,10);
+    myron_wlan_ioctl(1,20,22);
+    myron_wlan_ioctl(1,86,0);
+    myron_wlan_ioctl(0,19,0);
+    myron_wlan_ioctl(0,11,5);
+    myron_wlan_event_error();
+    size_t size=myron_wlan_report(buf,sizeof(buf));
+    assert(size==strlen(buf));
+    assert(!strcmp(buf,"wcn7860 phase=104 err=-1 state=6 bss=10\n"
+                       "wcnctl get=2 set=2 scan=1 join=1 fail=20 err=22 kevfail=1\n"));
+    ioctlGets=ioctlSets=ioctlScans=ioctlJoins=eventErrors=UINT32_MAX;
+    myron_wlan_progress(255,INT32_MIN,255,65535);
+    size=myron_wlan_report(buf,sizeof(buf));
+    assert(size==strlen(buf) && strstr(buf,"kevfail=4294967295\n"));
+    for (size_t i=0;i<sizeof(buf);++i) {
+        memset(buf,'!',sizeof(buf));
+        size=myron_wlan_report(buf,i);
+        assert(buf[i]=='!' && (!size || (size<i && buf[size-1]=='\n' && !buf[size])));
+    }
+    puts("PASS: WLAN phase, control counters, short diagnostic buffer");
+}
+'''
+
 def run(path,cxx):
     src=path.read_text()
     lookup=src[src.index("static bool registered("):src.index("\n}\n}",src.index("static bool registered("))+2]
     setup=src[src.index("static int prepareRadio("):src.index('extern "C" void myron_wlan_start(')]
     with TemporaryDirectory() as t:
         code=Path(t)/"registration.cpp"
-        code.write_text(PEER+lookup+"\n"+setup+TEST)
-        binary=code.with_suffix('')
-        subprocess.run([cxx,'-std=c++17','-Wall','-Wextra','-Werror','-fno-exceptions',
-                        '-fsanitize=address,undefined','-fno-sanitize-recover=all',code,'-o',binary],check=True)
-        subprocess.run([binary],check=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
+        report=src[src.index('extern "C" void myron_wlan_progress(unsigned phase,int error,'):]
+        for body in (PEER+lookup+"\n"+setup+TEST, REPORT+report+REPORT_TEST):
+            code.write_text(body)
+            binary=code.with_suffix('')
+            subprocess.run([cxx,'-std=c++17','-Wall','-Wextra','-Werror','-fno-exceptions',
+                            '-fsanitize=address,undefined','-fno-sanitize-recover=all',code,'-o',binary],check=True)
+            subprocess.run([binary],check=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
 
 if __name__=='__main__':
     p=argparse.ArgumentParser()

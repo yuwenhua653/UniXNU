@@ -56,6 +56,13 @@ struct kev_msg {
 };
 static int kev_post_msg(struct kev_msg *msg);
 static void *net_interface = &now;
+static unsigned sets, gets, rejected, drops, drop_next;
+void myron_wlan_ioctl(unsigned setter, int type, int err) {
+    assert(!net_lock && !apple_lock);
+    if (setter) ++sets; else ++gets;
+    if (setter && type==19 && err==EPERM) ++rejected;
+}
+void myron_wlan_event_error(void) { ++drops; }
 '''
 
 CHECK = r'''
@@ -65,6 +72,7 @@ static int kev_post_msg(struct kev_msg *msg) {
     assert(msg->vendor_code==1 && msg->kev_class==6 && msg->kev_subclass==1);
     assert(msg->dv[0].data_length==16 && !strcmp(msg->dv[0].data_ptr,"en0"));
     assert(msg->event_code<16);
+    if (drop_next) { drop_next=0; return ENOBUFS; }
     ++events[msg->event_code];
     if(msg->event_code==9) {
         result=0; length=msg->dv[1].data_length;
@@ -98,8 +106,11 @@ int main(void) {
     peach_net_status(&backend,PeachNetReady,0);
     denied=EPERM;
     assert(SET(19,power)==EPERM);
+    assert(rejected==1 && sets==2 && !gets);
     denied=0;
+    drop_next=1;
     assert(!SET(19,power) && !GET(19,power) && power[2]==1);
+    assert(sets==3 && gets==1 && drops==1);
     AppleScanRequest scan={.version=1};
     assert(!SET(10,scan)); assert(!SET(86,scan));
     PeachNetRequest req;
@@ -123,7 +134,7 @@ int main(void) {
     assert(!SET(20,wire));
     assert(peach_net_take_request(&req) && req.action==PeachControlJoin && req.assoc_bytes==656);
     assert(!myron_permit_data());
-    peach_net_selection(backend.bss,PeachStationOpen);
+    assert(peach_net_selection(backend.bss,PeachStationOpen));
     peach_net_status(&backend,PeachNetHandshake,0);
     assert(!events[9] && GET(1,bss)==ENXIO);
     peach_net_status(&backend,PeachNetOnline,0);
@@ -150,10 +161,11 @@ int main(void) {
     wire.modern.key_bytes=8;memset(wire.modern.key,'!',8);
     assert(!SET(20,wire));
     assert(peach_net_take_request(&req) && req.join.security==PeachStationWpa2Psk);
-    peach_net_selection(backend.bss,PeachStationWpa2Psk);
+    assert(peach_net_selection(backend.bss,PeachStationWpa2Psk));
     assert(!io(APPLE_GET,2,auth,12) && auth[2]==0x10 && !GET(2,auth));
     power[2]=0;
     assert(!SET(19,power) && events[9]==3 && result==2 && length==540);
+    assert(!peach_net_selection(backend.bss,PeachStationWpa2Psk));
     assert(!GET(19,power) && !power[2]);
     assert(!myron_permit_data());
     assert(SET(10,scan)==ENETDOWN);
@@ -170,10 +182,22 @@ int main(void) {
     assert(!net_online && events[9]==4);
     peach_net_status(&backend,PeachNetReady,0);
     assert(!SET(20,wire) && peach_net_take_request(&req));
-    peach_net_selection(backend.bss,PeachStationWpa2Psk);
+    assert(peach_net_selection(backend.bss,PeachStationWpa2Psk));
     peach_net_status(&backend,PeachNetOnline,0);
     assert(events[9]==5 && result==1);
-    assert(!SET(20,wire) && events[9]==6 && result==1 && myron_permit_data());
+    // Same SSID and security, different request. A status from the previous
+    // port can arrive before the worker takes this request.
+    memset(wire.modern.key,'?',8);
+    assert(!SET(20,wire) && events[9]==5 && !myron_permit_data());
+    peach_net_status(&backend,PeachNetOnline,0);
+    assert(events[9]==5 && !myron_permit_data());
+    assert(peach_net_take_request(&req) && req.action==PeachControlJoin);
+    assert(req.passphrase_bytes==8 && req.passphrase[0]=='?');
+    assert(peach_net_selection(backend.bss,PeachStationWpa2Psk));
+    peach_net_status(&backend,PeachNetHandshake,0);
+    assert(events[9]==5 && !myron_permit_data());
+    peach_net_status(&backend,PeachNetOnline,0);
+    assert(events[9]==6 && result==1 && myron_permit_data());
     assert(!peach_net_take_request(&req));
     assert(!SET(29,reply) && !myron_permit_data());
     assert(peach_net_take_request(&req) && req.action==PeachControlLeave);
@@ -183,8 +207,22 @@ int main(void) {
     assert(peach_net_take_request(&req) && req.action==PeachControlLeave);
     peach_net_status(&backend,PeachNetReady,0);
     assert(!SET(20,wire) && peach_net_take_request(&req));
+    // A long target scan outlasted this request. Never start association.
+    now+=30000;
+    assert(!peach_net_selection(backend.bss,PeachStationWpa2Psk));
+    assert(events[9]==8 && result==9 && !myron_permit_data());
+    assert(peach_net_take_request(&req) && req.action==PeachControlLeave);
+    peach_net_status(&backend,PeachNetReady,0);
+    // A stale Online after dequeue still cannot authorize a new attempt.
+    assert(!SET(20,wire) && peach_net_take_request(&req));
+    peach_net_status(&backend,PeachNetOnline,0);
+    assert(events[9]==9 && result==2 && !myron_permit_data());
+    assert(peach_net_take_request(&req) && req.action==PeachControlLeave);
+    peach_net_status(&backend,PeachNetReady,0);
+    assert(!SET(20,wire) && peach_net_take_request(&req));
     peach_net_status(NULL,PeachNetFailed,EIO);
-    assert(events[9]==8 && result==2 && !myron_permit_data());
+    assert(events[9]==10 && result==2 && !myron_permit_data());
+    assert(!net_snapshot.count && !net_join_pending && !net_leave_pending);
     assert(GET(19,power)==ENXIO && SET(20,wire)==ENXIO);
     assert(!net_lock && !apple_lock);
     puts("PASS Myron 24A446: staged Apple80211, power, scan IEs, association events, cancellation, deadline, independent rejoin");

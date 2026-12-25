@@ -226,10 +226,38 @@ extern "C" void myron_wlan_progress(unsigned phase,int error,unsigned state,unsi
                      (static_cast<uint64_t>(static_cast<uint32_t>(error))<<32);
     __atomic_store_n(&wlanSample,v,__ATOMIC_RELEASE);
 }
+// Aggregate only. Preserve the last management failure even when wifid
+// immediately polls for power, capabilities or the next scan result.
+static uint32_t ioctlGets, ioctlSets, ioctlScans, ioctlJoins, eventErrors;
+static uint64_t lastFailure;
+extern "C" void myron_wlan_ioctl(unsigned setter,int type,int error) {
+    __atomic_fetch_add(setter ? &ioctlSets : &ioctlGets,1u,__ATOMIC_RELAXED);
+    if (!setter) return;
+    if (type==10 || type==86) __atomic_fetch_add(&ioctlScans,1u,__ATOMIC_RELAXED);
+    if (type==20) __atomic_fetch_add(&ioctlJoins,1u,__ATOMIC_RELAXED);
+    if (error && (type==10 || type==86 || type==19 || type==20 || type==22 || type==29)) {
+        const uint64_t v=(uint64_t(uint32_t(error))<<32)|uint32_t(type);
+        __atomic_store_n(&lastFailure,v,__ATOMIC_RELAXED);
+    }
+}
+extern "C" void myron_wlan_event_error(void) {
+    __atomic_fetch_add(&eventErrors,1u,__ATOMIC_RELAXED);
+}
 extern "C" size_t myron_wlan_report(char *out,size_t length) {
     if (!out || length<2) return 0;
     uint64_t s=__atomic_load_n(&wlanSample,__ATOMIC_ACQUIRE);
     int n=snprintf(out,length,"wcn7860 phase=%u err=%d state=%u bss=%u\n",
                    unsigned(s&255),int(int32_t(s>>32)),unsigned((s>>8)&255),unsigned((s>>16)&65535));
-    return n>0 && size_t(n)<length ? size_t(n) : 0;
+    if (n<=0 || size_t(n)>=length) return 0;
+    const uint64_t f=__atomic_load_n(&lastFailure,__ATOMIC_RELAXED);
+    int m=snprintf(out+n,length-size_t(n),
+                   "wcnctl get=%u set=%u scan=%u join=%u fail=%u err=%d kevfail=%u\n",
+                   __atomic_load_n(&ioctlGets,__ATOMIC_RELAXED),
+                   __atomic_load_n(&ioctlSets,__ATOMIC_RELAXED),
+                   __atomic_load_n(&ioctlScans,__ATOMIC_RELAXED),
+                   __atomic_load_n(&ioctlJoins,__ATOMIC_RELAXED),unsigned(uint32_t(f)),int(int32_t(f>>32)),
+                   __atomic_load_n(&eventErrors,__ATOMIC_RELAXED));
+    if (m>0 && size_t(m)<length-size_t(n)) return size_t(n)+size_t(m);
+    out[n]=0;
+    return size_t(n);
 }

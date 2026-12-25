@@ -88,6 +88,39 @@ _MAP = '''static int wifi_map(unsigned index)
 
 '''
 
+_RETIRE = '''/* Only reuse a station after firmware acknowledged removal and
+ * the old queues were retired. A bound protected peer needs a fresh mission.
+ * Keep the original per-boot DMA limit and shared recovery budget. */
+static int myron_retire_connection(void)
+{
+    wifi_net_state = PeachNetRecovering;
+    peach_net_leave();
+    peach_rsn_clear(&wifi_rsn);
+    if (wifi_fault) return EIO;
+    if (wifi_station.phase == PeachStationOpenAssociated &&
+        wifi_station.security == PeachStationOpen &&
+        !peach_station_recover_unkeyed(&wifi_station) &&
+        !wifi_tx.bound && !wifi_tx.authorized && wifi_station.phase == PeachStationIdle) {
+        wifi_net_state = PeachNetReady;
+        return 0;
+    }
+    if (wifi_fault || !wifi_wlfw.calibration_done || !wifi_wlfw.calibration.bytes ||
+        !wifi_wmi.ready) return EIO;
+    if (wifi_recoveries >= WIFI_RECOVERIES) return EBUSY;
+    unsigned char mac[6];
+    memcpy(mac, wifi_wmi.mac, sizeof(mac));
+    ++wifi_recoveries;
+    int err = wifi_restart_mission(wifi_wlfw.calibration);
+    if (err) return err;
+    if (!wifi_wmi.ready || memcmp(mac, wifi_wmi.mac, sizeof(mac)) ||
+        wifi_tx.bound || wifi_tx.authorized || wifi_station.phase != PeachStationIdle)
+        return EIO;
+    wifi_net_state = PeachNetReady;
+    return 0;
+}
+
+'''
+
 
 def host(text):
     text = harden(text)
@@ -156,6 +189,23 @@ static inline void wifi_log(const char *format, ...) { (void)format; }
     WIFI_TRY(wifi_pcie_link());
     WIFI_TRY(wifi_dma());
 ''')
+    request = 'static int wifi_connection_request(void)'
+    text = once(text, request, _RETIRE + request)
+    text = between(text, '    if (wifi_request.action == PeachControlJoin)',
+                   '    if (wifi_request.action == PeachControlLeave)', '''    if (wifi_tx.bound) {
+        err = myron_retire_connection();
+        if (err) {
+            /* Never run the pre-key retry path on a half-reset device. */
+            wifi_net_state = PeachNetFailed;
+            goto clear_request;
+        }
+    }
+''')
+    text = once(text, '        peach_net_selection(&wifi_wmi.bss[selected], j->security);',
+                '        if (!peach_net_selection(&wifi_wmi.bss[selected], j->security)) goto clear_request;')
+    text = once(text, '        if (err) err = wifi_connection_recover(err);',
+                '        if (err && wifi_net_state == PeachNetFailed) break;\n'
+                '        if (err) err = wifi_connection_recover(err);')
     text = once(text, 'static void\nwifi_thread(', 'void\nmyron_wlan_worker(')
     text = once(text, '    wifi_sleep(NULL, 20000000);\n', '')
     text = once(text, '        wifi_mhi_failure();\n', '')
@@ -170,9 +220,12 @@ static inline void wifi_log(const char *format, ...) { (void)format; }
     text = once(text, '        if (!err) wifi_sleep(NULL, wifi_tx.bound ?',
                 '        if (!err) myron_wlan_progress(wifi_phase, 0, wifi_net_state, wifi_wmi.bss_count);\n'
                 '        if (!err) wifi_sleep(NULL, wifi_tx.bound ?')
-    for n in range(1, 17):
-        text = once(text, f'    wifi_phase = {n};',
-                    f'    wifi_phase = {n};\n    myron_wlan_progress({n}, 0, wifi_net_state, 0);')
+    text = once(text, '    if (!wifi_context_offset) wifi_phase = 106;',
+                '    if (!wifi_context_offset) {\n        wifi_phase = 106;\n    }')
+    for n in (*range(1, 17), *range(104, 111)):
+        indent = '        ' if 104 <= n <= 106 else '    '
+        text = once(text, f'{indent}wifi_phase = {n};',
+                    f'{indent}wifi_phase = {n};\n{indent}myron_wlan_progress({n}, 0, wifi_net_state, 0);')
     for bad in ('kmem_alloc', 'pmap_', 'fbdump', 'pudding_', 'wifi_peer_metadata_diagnostic(',
                 'PE_parse_boot_arg', 'lck_mtx_', 'wifi_boot_mode', 'wifi_mhi_failure', 'vn_open'):
         if bad in text.replace('pudding_gpu/usb/touch', ''):
@@ -246,7 +299,7 @@ audit['wlan_compatible'] = 'qcom,cnss-peach'
     replace(u / 'MyronBootLog.h', '  const size_t processRemaining=',
             '#if defined(MYRON_RADIO_PRESENT)\n'
             '  const size_t radioRemaining=MyLogSlotBlocks*MyLogBlock-(size_t)prefix;\n'
-            '  prefix+=(int)myron_wlan_report((char *)slot+prefix,radioRemaining<96?radioRemaining:96);\n'
+            '  prefix+=(int)myron_wlan_report((char *)slot+prefix,radioRemaining<192?radioRemaining:192);\n'
             '#endif\n  const size_t processRemaining=')
     replace(d / 'MyronStorageBoot.cpp', 'extern "C" void myron_gpu_start(void);',
             'extern "C" void myron_gpu_start(void);\nextern "C" void myron_wlan_start(void);')

@@ -28,6 +28,7 @@ def between(text, start, stop, replacement=''):
 
 
 def _header(src):
+    src = once(src, 'void peach_net_selection(', 'int peach_net_selection(')
     src = once(src, '    unsigned action;', '    unsigned action, assoc_bytes;')
     return once(src, 'int peach_net_init(void);', '''int peach_net_init(void);
 int myron_net_power(unsigned);
@@ -88,7 +89,10 @@ def _apple(src):
     }
 ''')
     src = between(src, '    uint32_t in_len =', '    int err;')
-    src = between(src, '    int t = r->type;', '    return err;\n}\nstatic void post')
+    src = between(src, '    int t = r->type;', '    return err;\n}\nstatic void post',
+                  '    myron_wlan_ioctl(command == APPLE_SET, r->type, err);\n')
+    src = once(src, '    (void)kev_post_msg(&message);',
+               '    if (kev_post_msg(&message)) myron_wlan_event_error();')
     src = once(src, 'void peach_apple80211_event(unsigned code)\n{', '''void myron_apple_join_result(const uint8_t *body, uint32_t bytes)
 {
     post(PeachAppleJoinDone, bytes ? body : NULL, bytes);
@@ -138,10 +142,10 @@ int peach_net_init(void)
             }
             net_bss[i] = *b;''')
     src = once(src, '    if (join_done) peach_apple80211_event(PeachAppleJoinDone);', '    myron_post(&event);')
-    src = between(src, '    net_trace[0] =', '}\nvoid peach_net_info(')
+    src = between(src, 'void peach_net_selection(', 'void peach_net_info(')
     src = once(src, '    out->state = net_snapshot.state;', '''    out->powered = myron_radio && net_info_data.powered;
     out->state = net_snapshot.state;''')
-    src = once(src, '    if (!err) err = !net_online ||', '    if (!err) err = !myron_radio || net_leave_pending || !net_online ||')
+    src = once(src, '    if (!err) err = !net_online ||', '    if (!err) err = !myron_radio || net_leave_pending || net_snapshot.state != PeachNetOnline || !net_online ||')
     src = once(src, '    if (!mac || net_interface) return EINVAL;', '''    if (!mac || (mac[0] & 1u) || !memcmp(mac, "\\0\\0\\0\\0\\0\\0", 6) || net_interface ||
         !net_info_data.powered || net_snapshot.state != PeachNetReady) return EINVAL;''')
     src = once(src, '    err = ifnet_attach(p, NULL);', '''    /* XNU records the permanent link address only during attach. Give it

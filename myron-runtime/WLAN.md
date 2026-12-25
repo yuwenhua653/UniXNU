@@ -36,6 +36,14 @@ A missing or incompatible set leaves the radio offline.
   the exact 16 plus 540 byte association notification. The management switch
   cancels outstanding work and gates the data path. Physical rail shutdown
   and low-power suspend are unverified.
+- Each explicit join needs a new BSS selection and authorization, including
+  repeated requests for the same SSID. The worker rechecks cancellation and
+  the 30-second deadline after any rescan. An open connection can leave
+  without a reset only after confirmed peer removal and queue replacement.
+  Protected connections still require a firmware restart. Fault recovery
+  and manual switches share a limit of three restarts per boot. If the
+  limit is exhausted and a restart is required, the port goes offline with
+  EBUSY until reboot. A failed manual restart also leaves the port offline.
 - `myron-wlan=0` disables the worker at boot. The worker normally starts
   after the GPU startup sequence, off the storage boot thread. Its firmware
   cache is retained for bounded recovery. Live DMA memory stays pinned until
@@ -67,6 +75,14 @@ the current preflight or the last completed hardware milestone.
 | 4–9 | DMA ready, staged image, SBL, MHI, IPCR and WLFW |
 | 10–15 | Mission firmware, copy engines, HTC, WMI and data rings |
 | 16 | Initial scan finished. Check err, state and the en0 registry evidence |
+
+The optional `wcnctl` line counts Apple80211 GET and SET calls. The scan
+and join counts include rejected requests. The fail and err fields retain
+the last failed scan, join, disconnect or power setter type and errno.
+The kevfail counter records failed event posts. A zero count does not
+prove that user space consumed the events. The worker state numbers are
+0 starting, 1 ready, 2 scanning, 3 associating, 4 handshake, 5 online,
+6 failed and 7 recovering. State 5 alone does not establish DHCP success.
 
 On the device check Settings, a scan, joining a known WPA2-Personal
 network, DHCP and actual traffic with cellular disabled. Check a second

@@ -7,7 +7,7 @@
 
 static unsigned myron_radio = 1;
 static struct myron_assoc myron_attempt;
-static uint64_t myron_queued, myron_running;
+static uint64_t myron_queued, myron_running, myron_selected;
 struct myron_completion {
     uint32_t code, size;
     uint8_t payload[MYRON_ASSOC_EVENT_BYTES];
@@ -47,7 +47,7 @@ static int myron_complete(uint64_t token, enum myron_assoc_signal action,
             action == MYRON_ASSOC_PORT_AUTHORIZED, myron_collect, event)) return 0;
     net_info_data.result = myron_attempt.result;
     net_join_pending = 0;
-    myron_running = myron_queued = 0;
+    myron_selected = myron_running = myron_queued = 0;
     return 1;
 }
 
@@ -105,25 +105,15 @@ static int myron_enqueue(const PeachNetRequest *request)
                                          request->join.version, myron_now());
         if (!myron_queued) err = EINVAL;
         else {
-            const PeachControlJoinData *join = &request->join;
-            const PeachWmiBss *old = &net_info_data.current;
-            // wifid can repeat an already successful selection. Re-emit only
-            // for that live authorized association. A new target goes to WMI.
-            if (net_online && net_snapshot.state == PeachNetOnline &&
-                net_info_data.result == MYRON_ASSOC_SUCCESS &&
-                net_info_data.security == join->security &&
-                old->ssid_bytes == join->ssid_bytes &&
-                !memcmp(old->ssid, join->ssid, join->ssid_bytes) &&
-                (!join->bssid_valid || !memcmp(old->bssid, join->bssid, 6))) {
-                (void)myron_complete(myron_queued, MYRON_ASSOC_PORT_AUTHORIZED, &event);
-            } else {
-                net_request = *request;
-                net_join_pending = 1;
-                net_info_data.result = MYRON_ASSOC_PENDING;
-                net_info_data.security = join->security;
-                net_snapshot.state = PeachNetAssociating;
-                net_snapshot.error = 0;
-            }
+            // Matching the SSID does not establish that this request was
+            // authorized. The worker must select a BSS for this generation.
+            net_request = *request;
+            net_join_pending = 1;
+            net_info_data.result = MYRON_ASSOC_PENDING;
+            net_info_data.security = request->join.security;
+            memset(&net_info_data.current, 0, sizeof(net_info_data.current));
+            net_snapshot.state = PeachNetAssociating;
+            net_snapshot.error = 0;
         }
     } else {
         net_request = *request;
@@ -159,6 +149,28 @@ int peach_net_take_request(PeachNetRequest *out)
     return action != 0;
 }
 
+// A passive rescan or a radio restart can outlive a join. Recheck the
+// outstanding request under the same lock used by cancel and power-off.
+int peach_net_selection(const PeachWmiBss *b, unsigned security)
+{
+    struct myron_completion event = {0};
+    int selected = 0;
+    lck_mtx_lock(&net_lock);
+    if (myron_running && net_join_pending && !net_leave_pending && myron_radio) {
+        if (myron_complete(myron_running, MYRON_ASSOC_TICK, &event))
+            myron_leave_locked(&event);
+        else {
+            net_info_data.current = *b;
+            net_info_data.security = security;
+            myron_selected = myron_running;
+            selected = 1;
+        }
+    }
+    lck_mtx_unlock(&net_lock);
+    myron_post(&event);
+    return selected;
+}
+
 // The worker emits Online only after its TX port becomes authorized.
 // Discard late success after cancellation, restart, failed teardown or timeout.
 static unsigned myron_resolve(const PeachWmi *w, unsigned state, int error,
@@ -167,6 +179,8 @@ static unsigned myron_resolve(const PeachWmi *w, unsigned state, int error,
     if (state == PeachNetFailed || (state == PeachNetRecovering && error)) {
         myron_forget_request();
         net_leave_pending = 0;
+        net_snapshot.count = 0;
+        if (net_info_data.result == MYRON_ASSOC_SUCCESS) net_info_data.result = MYRON_ASSOC_FAILED;
         if (net_join_pending)
             (void)myron_complete(myron_running ? myron_running : myron_queued,
                                  MYRON_ASSOC_REJECTED, event);
@@ -180,7 +194,8 @@ static unsigned myron_resolve(const PeachWmi *w, unsigned state, int error,
     if (!myron_radio && state != PeachNetReady) return PeachNetRecovering;
     if (myron_running && (state == PeachNetOnline || state == PeachNetReady ||
                           state == PeachNetRecovering)) {
-        const int authorized = state == PeachNetOnline && !error && w && w->ready;
+        const int authorized = myron_selected == myron_running &&
+                               state == PeachNetOnline && !error && w && w->ready;
         enum myron_assoc_signal action = authorized ? MYRON_ASSOC_PORT_AUTHORIZED :
             (error == PeachMhiTimeout || error == ETIMEDOUT) ?
                 MYRON_ASSOC_BACKEND_TIMEOUT : MYRON_ASSOC_REJECTED;

@@ -183,7 +183,13 @@ static inline void wifi_log(const char *format, ...) { (void)format; }
 def stage(wlan):
     raw = sources()
     p = wlan / 'vendor/wcn7860'
-    p.mkdir(parents=True)
+    # The handoff test reconstructs in place twice. Overwrite the generated
+    # inputs with pinned bytes on each pass, without following stale links.
+    for directory in (wlan, p.parent, p):
+        if directory.is_symlink() or (directory.exists() and
+                any(child.is_symlink() for child in directory.iterdir())):
+            raise ValueError('Symlink in generated WLAN tree')
+    p.mkdir(parents=True, exist_ok=True)
     for key, value in raw.items():
         if key != HOST:
             (p / Path(key).name).write_bytes(value)

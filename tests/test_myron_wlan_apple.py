@@ -23,9 +23,12 @@ HEAD = r'''
 #include "PeachNet.h"
 #include "PeachApple80211.h"
 #include "MyronWlanAssoc.h"
+#ifdef __APPLE__
+#include <sys/types.h>
+#else
 typedef uintptr_t user_addr_t;
-#define LCK_GRP_DECLARE(name,label) int name __attribute__((unused))
-#define LCK_MTX_DECLARE(name,g) int name
+#endif
+_Static_assert(sizeof(user_addr_t) == sizeof(uintptr_t), "64-bit test host");
 #define Z_WAITOK 0
 #define Z_ZERO 0
 #define kalloc_data(n,f) calloc(1,n)

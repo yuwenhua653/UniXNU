@@ -20,6 +20,7 @@ ROOT_UUID = '00000000-0000-4000-8000-000000000001'
 
 def check_nodes(after, before):
     assert list(after) == list(before)
+    assert after['/device-tree/arm-io/wlan'] == {'name': b'wlan\0', 'compatible': b'qcom,cnss-peach\0'}
     assert set(after[PRODUCT]) - set(before[PRODUCT]) == set(EXPECTED)
     for k, value in EXPECTED.items():
         assert after[PRODUCT].pop(k) == value, k
@@ -64,7 +65,7 @@ def main():
             before, after = make(baseline), make(config)
             check_nodes(parse(after),parse(before))
             checked = validate(after,before,ROOT_UUID if root else None,addon=root)
-            assert checked['hardware_nodes_matched'] == 12 and checked['boot_cpu_limit'] == 2
+            assert checked['hardware_nodes_matched'] == 13 and checked['boot_cpu_limit'] == 2
             assert checked['owned_memory_bytes'] == 0x100000000
             assert len(after)-len(before)==216
             for key in EXPECTED:
@@ -75,7 +76,7 @@ def main():
                 except AssertionError:
                     continue
                 raise AssertionError('Wrong resource accepted: '+key)
-            print('PASS myron ADT root=%s bytes=%d -> %d 4 product strings, 12 hardware nodes unchanged' %
+            print('PASS myron ADT root=%s bytes=%d -> %d 4 product strings, 13 hardware nodes including Myron WLAN' %
                   (root,len(before),len(after)))
 
 if __name__ == '__main__':

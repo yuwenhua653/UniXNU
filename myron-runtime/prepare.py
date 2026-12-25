@@ -250,5 +250,7 @@ prelink=u/'kits/XnuPrelink'""")
     shutil.copyfile(here/'myron-poster-io.patch',patches/'myron-poster-io.patch')
     with (patches/'series').open('a') as series:
         series.write('myron-poster-io.patch\n')
+    from wlan_port import stage_board
+    stage_board(d,u,replace)
 
 if __name__=='__main__':apply(Path(sys.argv[1]))

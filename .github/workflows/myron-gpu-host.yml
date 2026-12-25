@@ -56,6 +56,14 @@ jobs:
         run: |
           python3 myron-gpu/native/prepare_sources.py \
             --references "$RUNNER_TEMP/gpu-references" --fetch
+      - name: Check the WCN7860 host and scatter mappings against the pinned page-table builder
+        run: |
+          smmu="$RUNNER_TEMP/gpu-references/ArmSmmu4K"
+          wlan="$RUNNER_TEMP/myron-iphone27/device/myron27/wlan"
+          python3 tests/test_myron_wlan_host.py --main "$wlan/myron_wifi.c" --smmu "$smmu"
+          cc -Wall -Wextra -Werror -O2 -std=c11 -fsanitize=undefined -fno-sanitize-recover=all \
+            -I "$smmu" -I "$wlan" tests/test_myron_wlan_arena.c "$smmu/ArmSmmu4K.c" -o "$RUNNER_TEMP/wlan-arena"
+          "$RUNNER_TEMP/wlan-arena"
       - name: Exercise actual display producer fence gate
         run: |
           python3 myron-gpu/native/test_display_fences.py --device "$RUNNER_TEMP/myron-iphone27/device/myron27" --cxx g++

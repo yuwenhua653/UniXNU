@@ -16,6 +16,17 @@ subprocess.run([str(device/'test-gauge')],check=True)
 subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-fsanitize=undefined',
                 str(here.parent/'tests/test_myron_wlan_assoc.c'),'-o',str(device/'test-wlan-assoc')],check=True)
 subprocess.run([str(device/'test-wlan-assoc')],check=True)
+wlan = device/'wlan'
+tests = here.parent/'tests'
+for command in (
+    [here/'test_wlan_loader.py', '--device', device, '--cxx', a.cxx],
+    [tests/'test_myron_wlan_apple.py', '--peach', wlan/'vendor/wcn7860'],
+    [tests/'test_myron_wlan_limits.py', '--main', wlan/'myron_wifi.c'],
+    [tests/'test_myron_wlan_registration.py', '--src', wlan/'MyronWlanHost.cpp', '--cxx', a.cxx],
+    [tests/'test_myron_wlan_state.py', '--main', wlan/'myron_wifi.c', '--peach', wlan/'vendor/wcn7860'],
+    [tests/'test_myron_wlan_domain.py', '--domain', wlan/'MyronWlanDomain.h'],
+):
+    subprocess.run([__import__('sys').executable, *command], check=True)
 subprocess.run([__import__('sys').executable,str(here/'test_myron_battery.py'),
                 '--device',str(device),'--cxx',a.cxx],check=True)
 subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-fsanitize=undefined',str(here/'test_apfs_growth.c'),'-o',str(device/'test-apfs-growth')],check=True)

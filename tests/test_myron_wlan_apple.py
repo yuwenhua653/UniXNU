@@ -274,7 +274,7 @@ int main(void) {
 '''
 
 
-def check(peach, cc):
+def control_source(peach):
     apple = (peach / 'PeachApple80211.c').read_text()
     net = (peach / 'PeachNet.c').read_text()
     assert 'trace_frame(' not in net and 'pudding_fbcon_mark' not in apple
@@ -283,10 +283,14 @@ def check(peach, cc):
     net = net[net.index('#include "MyronWlanHost.h"'):net.index('static errno_t output(')]
     net = net[:net.index('static ifnet_t')] + net[net.index('static PeachControlStatusData'):]
     net = net[:net.index('static mbuf_t')] + 'static unsigned net_online;\n' + net[net.index('#include "MyronWlanQueue.h"'):]
+    storage = STORAGE if '/* Myron scan storage */' in net else ''
+    return HEAD + storage + net + apple
+
+
+def check(peach, cc):
     with tempfile.TemporaryDirectory() as tmp:
         src = Path(tmp) / 'test.c'
-        storage = STORAGE if '/* Myron scan storage */' in net else ''
-        src.write_text(HEAD + storage + net + apple + CHECK)
+        src.write_text(control_source(peach) + CHECK)
         exe = Path(tmp) / 'wlan'
         cmd = [cc, '-std=gnu11', '-O2', '-Wall', '-Wextra', '-Werror',
                '-fsanitize=undefined', '-fno-sanitize-recover=all',
